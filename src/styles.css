@@ -83,6 +83,7 @@
 }
 
 * { box-sizing: border-box; }
+button, input, select, textarea { font-family: inherit; }
 
 html, body, #app {
   margin: 0;
@@ -1493,7 +1494,6 @@ kbd {
 .ctx-item.ctx-muted,
 .env-trigger.is-empty #envTriggerLabel {
   color: var(--muted);
-  font-style: italic;
 }
 .workspace-trigger span {
   overflow: hidden;
