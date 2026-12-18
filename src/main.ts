@@ -177,9 +177,26 @@ function resolveVarsMap(): Record<string, string> {
   return out;
 }
 
+function renderUrlHighlight(rawUrl: string, vars: Record<string, string>) {
+  const hl = document.getElementById("urlHighlight");
+  if (!hl) return;
+  const escaped = rawUrl
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\{\{([^}]+)\}\}/g, (full, key: string) => {
+      const k = key.trim();
+      const cls = k in vars ? "var-token-resolved" : "var-token-unresolved";
+      return `<span class="${cls}">${full}</span>`;
+    });
+  hl.innerHTML = escaped || " ";
+  hl.scrollLeft = urlInput.scrollLeft;
+}
+
 function updateRequestPreview() {
   const req = getActiveReq();
   const vars = resolveVarsMap();
+  renderUrlHighlight(req.url, vars);
   const resolvedUrl = interpolateText(req.url, vars);
 
   // Update hover tooltip HTML (highlight any remaining unresolved {{var}})
@@ -1648,6 +1665,10 @@ const showUrlTooltip = (e?: MouseEvent) => {
   }
 };
 const hideUrlTooltip = () => urlPreviewTooltip.classList.add("hidden");
+urlInput.addEventListener("scroll", () => {
+  const hl = document.getElementById("urlHighlight");
+  if (hl) hl.scrollLeft = urlInput.scrollLeft;
+});
 urlInput.addEventListener("mouseenter", (e) => showUrlTooltip(e));
 urlInput.addEventListener("mousemove", (e) => {
   if (!urlPreviewTooltip.classList.contains("hidden")) showUrlTooltip(e);

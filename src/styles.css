@@ -14,6 +14,8 @@
   --amber: #eab308;
   --red: #ef4444;
   --purple: #c084fc;
+  --var-color: #fb923c;
+  --var-bg: rgba(249, 115, 22, 0.14);
   --mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
 }
 
@@ -32,6 +34,8 @@
   --amber: #facc15;
   --red: #f87171;
   --purple: #c084fc;
+  --var-color: #38bdf8;
+  --var-bg: rgba(56, 189, 248, 0.14);
 }
 
 [data-theme="light"] {
@@ -49,6 +53,8 @@
   --amber: #ca8a04;
   --red: #dc2626;
   --purple: #9333ea;
+  --var-color: #c2410c;
+  --var-bg: rgba(234, 88, 12, 0.1);
 }
 
 [data-theme="light"] .select,
@@ -591,18 +597,58 @@ html, body, #app {
   position: relative;
   flex: 1;
   display: flex;
+  background: var(--surface);
+  border-radius: 6px;
+}
+
+.url-highlight {
+  position: absolute;
+  inset: 0;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: normal;
+  color: var(--text);
+  white-space: pre;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.var-token-resolved {
+  color: var(--var-color);
+  background: var(--var-bg);
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.var-token-unresolved {
+  color: var(--red);
+  background: rgba(239, 68, 68, 0.12);
+  border-radius: 3px;
+  text-decoration: underline wavy var(--red);
+  font-weight: 600;
 }
 
 .url-input {
+  position: relative;
+  z-index: 2;
   width: 100%;
-  background: var(--surface);
+  background: transparent;
   border: 1px solid var(--border);
   border-radius: 6px;
-  color: var(--text);
+  color: transparent;
+  caret-color: var(--text);
   padding: 8px 12px;
   font-family: var(--mono);
   font-size: 13px;
+  line-height: normal;
   outline: none;
+}
+.url-input::placeholder {
+  color: var(--muted);
 }
 .url-input:focus { border-color: var(--accent); }
 
@@ -618,7 +664,7 @@ html, body, #app {
   padding: 6px 10px;
   font-family: var(--mono);
   font-size: 12px;
-  color: #93c5fd;
+  color: var(--blue);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
   z-index: 55;
   word-break: break-all;
@@ -1233,7 +1279,13 @@ html, body, #app {
 .var-ac-key {
   font-family: var(--mono);
   font-weight: 700;
-  color: #93c5fd;
+  color: var(--var-color);
+}
+#varsTable .kv-row input:first-child,
+#envVarsTable .kv-row input:first-child {
+  color: var(--var-color);
+  font-family: var(--mono);
+  font-weight: 600;
 }
 .var-ac-val {
   font-family: var(--mono);
