@@ -1,5 +1,14 @@
 # BidHero
 
+[![Build & Release](https://github.com/thanhngochoang/bid-hero/actions/workflows/build-dmg.yml/badge.svg)](https://github.com/thanhngochoang/bid-hero/actions/workflows/build-dmg.yml)
+[![Release](https://img.shields.io/github/v/release/thanhngochoang/bid-hero?include_prereleases&label=Release)](https://github.com/thanhngochoang/bid-hero/releases)
+[![Downloads](https://img.shields.io/github/downloads/thanhngochoang/bid-hero/total?label=Downloads)](https://github.com/thanhngochoang/bid-hero/releases)
+[![License](https://img.shields.io/github/license/thanhngochoang/bid-hero?label=License)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#ci--cross-platform-releases)
+[![Built with Rust + Tauri v2](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-orange)](#tech-stack)
+[![GitHub Stars](https://img.shields.io/github/stars/thanhngochoang/bid-hero?style=flat)](https://github.com/thanhngochoang/bid-hero/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/thanhngochoang/bid-hero)](https://github.com/thanhngochoang/bid-hero/issues)
+
 A lightweight, offline-first, cross-platform desktop API client built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly alternative to Postman and Bruno that stores collections natively as standard **`.http`** files with zero cloud lock-in.
 
 ---
