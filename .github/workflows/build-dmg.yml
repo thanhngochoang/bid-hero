@@ -23,19 +23,19 @@ jobs:
             artifact_name: BidHero-macOS
             bundles: dmg
             artifact_paths: |
-              src-tauri/target/release/bundle/dmg/*.dmg
+              target/release/bundle/dmg/*.dmg
           - platform: windows-latest
             artifact_name: BidHero-Windows
             bundles: msi,nsis
             artifact_paths: |
-              src-tauri/target/release/bundle/msi/*.msi
-              src-tauri/target/release/bundle/nsis/*.exe
+              target/release/bundle/msi/*.msi
+              target/release/bundle/nsis/*.exe
           - platform: ubuntu-22.04
             artifact_name: BidHero-Linux
             bundles: deb,appimage
             artifact_paths: |
-              src-tauri/target/release/bundle/deb/*.deb
-              src-tauri/target/release/bundle/appimage/*.AppImage
+              target/release/bundle/deb/*.deb
+              target/release/bundle/appimage/*.AppImage
 
     runs-on: ${{ matrix.platform }}
     permissions:

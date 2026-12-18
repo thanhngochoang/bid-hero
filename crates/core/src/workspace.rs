@@ -248,7 +248,7 @@ fn collect_files(
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .to_string();
+                .replace('\\', "/");
             out.push(WorkspaceEntry {
                 path: rel,
                 is_draft: name_str.ends_with(".http.tmp"),
