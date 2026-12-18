@@ -576,7 +576,7 @@ async function openRawModalForNode(node: CollectionNode) {
   let raw = "";
   if (isTauri() && activeWorkspace) {
     raw = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
   } else {
     raw = serializeDocLocal(previewDocs[node.file_path] ?? currentDoc);
@@ -589,16 +589,16 @@ async function openRawModalForNode(node: CollectionNode) {
 async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
   if (isTauri() && activeWorkspace) {
     const content = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
     const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
     doc.requests.splice(reqIndex, 1);
     if (node.is_draft && doc.requests.length === 0) {
-      await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+      await invoke("delete_http_file", { path: resolveFilePath(node.file_path) });
     } else {
       const updated = await invoke<string>("serialize_http_content", { parsed: doc });
       await invoke("save_http_file", {
-        path: `${activeWorkspace}/${node.file_path}`,
+        path: resolveFilePath(node.file_path),
         content: updated,
       });
     }
@@ -615,7 +615,7 @@ async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
 async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
   if (isTauri() && activeWorkspace) {
     const content = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
     const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
     const orig = doc.requests[reqIndex];
@@ -623,7 +623,7 @@ async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
     doc.requests.push({ ...orig, index: doc.requests.length, name: `${orig.name} (copy)` });
     const updated = await invoke<string>("serialize_http_content", { parsed: doc });
     await invoke("save_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
       content: updated,
     });
   } else {
@@ -1337,11 +1337,16 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
       makeCtxBtn("+ Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("Duplicate", () => duplicateRequestInNode(node, req.index)),
     ];
+    items.push(makeCtxSep());
+    items.push(
+      makeCtxBtn("📁 Move to Collection...", () =>
+        openSaveTargetModal({ node, reqIndex: req.index })
+      )
+    );
     if (targetCols.length > 0) {
-      items.push(makeCtxSep());
       const lbl = document.createElement("div");
       lbl.className = "ctx-label";
-      lbl.textContent = "Move to Collection";
+      lbl.textContent = "Quick Move";
       items.push(lbl);
       for (const tgt of targetCols) {
         items.push(
@@ -1378,7 +1383,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
     del.onclick = async (e) => {
       e.stopPropagation();
       if (isTauri() && activeWorkspace) {
-        await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+        await invoke("delete_http_file", { path: resolveFilePath(node.file_path) });
       } else {
         delete previewDocs[node.file_path];
       }
@@ -1406,9 +1411,11 @@ async function handleMoveRequest(
     });
   } else {
     const src = previewDocs[sourceFile];
-    const tgt = previewDocs[targetFile];
-    if (!src || !tgt) return;
+    if (!src) return;
+    const tgt = previewDocs[targetFile] || { file_vars: {}, collection_auth: [], requests: [] };
+    previewDocs[targetFile] = tgt;
     const [moved] = src.requests.splice(requestIndex, 1);
+    if (!moved) return;
     tgt.requests.push(moved);
     if (isSourceDraft && src.requests.length === 0) {
       delete previewDocs[sourceFile];
@@ -1684,13 +1691,20 @@ async function loadWorkspaceContents() {
   }
 }
 
-function openSaveTargetModal() {
-  const req = getActiveReq();
+let pendingMoveSource: { node: CollectionNode; reqIndex: number } | null = null;
+
+function openSaveTargetModal(moveFrom?: { node: CollectionNode; reqIndex: number }) {
+  pendingMoveSource = moveFrom ?? null;
+  const req = moveFrom
+    ? moveFrom.node.requests[moveFrom.reqIndex] || getActiveReq()
+    : getActiveReq();
   $<HTMLInputElement>("saveReqNameInput").value = req.name || `${req.method} ${req.url}`;
   const sel = $<HTMLSelectElement>("saveTargetSelect");
   sel.innerHTML = "";
 
-  const cols = treeNodes.filter((n) => !n.is_draft);
+  const cols = treeNodes.filter(
+    (n) => !n.is_draft && (!moveFrom || n.file_path !== moveFrom.node.file_path)
+  );
   for (const col of cols) {
     const opt = document.createElement("option");
     opt.value = col.file_path;
@@ -1702,10 +1716,12 @@ function openSaveTargetModal() {
   newOpt.textContent = "+ Create new collection...";
   sel.appendChild(newOpt);
 
-  const draftOpt = document.createElement("option");
-  draftOpt.value = "__draft__";
-  draftOpt.textContent = "📝 Save as Draft (*.http.tmp)";
-  sel.appendChild(draftOpt);
+  if (!moveFrom) {
+    const draftOpt = document.createElement("option");
+    draftOpt.value = "__draft__";
+    draftOpt.textContent = "📝 Save as Draft (*.http.tmp)";
+    sel.appendChild(draftOpt);
+  }
 
   sel.value = cols.length > 0 ? cols[0].file_path : "__new__";
   $("saveNewColGroup").classList.toggle("hidden", sel.value !== "__new__");
@@ -1719,12 +1735,32 @@ $<HTMLSelectElement>("saveTargetSelect").onchange = () => {
 };
 
 $("confirmSaveTargetBtn").onclick = async () => {
+  const target = $<HTMLSelectElement>("saveTargetSelect").value;
+
+  if (pendingMoveSource) {
+    const src = pendingMoveSource;
+    let relPath = target;
+    if (target === "__new__") {
+      const raw = $<HTMLInputElement>("saveNewColInput").value.trim();
+      if (!raw) return showToast("Enter a collection name");
+      relPath = raw.endsWith(".http") ? raw : `${raw}.http`;
+      if (isTauri() && activeWorkspace) {
+        await invoke("save_http_file", { path: resolveFilePath(relPath), content: "" });
+      } else {
+        previewDocs[relPath] = { file_vars: {}, collection_auth: [], requests: [] };
+      }
+    }
+    pendingMoveSource = null;
+    await handleMoveRequest(src.node.file_path, src.reqIndex, relPath, src.node.is_draft);
+    $("saveTargetModal").classList.add("hidden");
+    return;
+  }
+
   const req = getActiveReq();
   const reqName = $<HTMLInputElement>("saveReqNameInput").value.trim() || `${req.method} ${req.url}`;
   req.name = reqName;
   reqNameInput.value = reqName;
 
-  const target = $<HTMLSelectElement>("saveTargetSelect").value;
   if (target === "__draft__") {
     const draftName = reqName.toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || `draft-${Math.floor(Date.now() / 1000)}`;
     if (isTauri() && activeWorkspace) {
