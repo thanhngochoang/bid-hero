@@ -1,32 +1,64 @@
 # BidHero
 
-A lightweight, offline-first, cross-platform desktop API client built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly alternative to Postman and Bruno that stores all collections natively as standard **`.http`** files under the hood.
+A lightweight, offline-first, cross-platform desktop API client built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly alternative to Postman and Bruno that stores collections natively as standard **`.http`** files with zero cloud lock-in.
 
 ---
 
-## Features
+## Key Features
 
-- **Postman / Bruno-Style Visual Builder**
-  - Separated **Method + URL Bar** with color-coded methods (`GET`, `QUERY`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`, `WS`).
-  - Dedicated tabs for **Params** (bidirectional URL query sync), **Auth** (Bearer Token, Basic Auth, API Key), **Headers**, **Body** (`JSON`, `form-data` with file uploads, `x-www-form-urlencoded`, `GraphQL`, `raw`), and **Collection Variables** (`@var`).
-  - **Drag & Drop** and **Right-Click Context Menu** to move, duplicate, or inspect the underlying `.http` file (`View Raw .http`).
-- **Standard `.http` Storage (Zero Cloud Lock-In)**
-  - Two-way read/write for `.http` files (`###` request blocks, `@var = value`, `http-client.env.json`, `http-client.private.env.json`).
-  - **Drafts (`*.http.tmp`)**: Scratchpad requests stay local and are automatically added to `.gitignore` (or stored in a custom Drafts folder configured in **Settings**).
-- **Import `curl` → Request**
-  - Paste any `curl` command (Chrome DevTools, Swagger, OpenAPI) to convert it into a structured request in **Drafts** or a **Collection**.
-- **Variable Autocomplete & Live Preview**
-  - Type `{{` in URL, Body, Params, Headers, or Auth fields to autocomplete variables from the active Environment and Collection with live value previews.
-  - Hover over the URL bar to preview the resolved URL, or open the **Request** tab in the right panel to inspect the full resolved HTTP request.
-- **Visual Environments & Themes**
-  - Manage `Shared (Git)` and `Private (Local only)` environments via a visual Key-Value table.
-  - Built-in **Dark**, **Midnight Blue**, and **Light** themes in **Settings**.
-- **Multi-Workspace & Git Sync with Conflict Resolver**
-  - Switch between multiple project folders.
-  - View `git config` (`branch`, `user.name`, `user.email`, `remote`), per-request Git author + avatar + relative timestamp, and run **Pull / Commit & Push**.
-  - Built-in **Conflict Resolver** (`Mine`, `Theirs`, `Keep Both`, `Abort Merge`) when `git pull` encounters conflicts in `.http` files.
-- **Keyboard Shortcuts**
-  - `⌘/Ctrl + ↵` Send · `⌘/Ctrl + S` Save · `⌘/Ctrl + N` New Draft · `⌘/Ctrl + I` Import cURL · `⌘/Ctrl + L` Focus URL · `⌘/Ctrl + K` Filter · `⌘/Ctrl + G` Git Sync · `⌘/Ctrl + E` Environments · `⌘/Ctrl + ,` Settings · `?` Shortcuts Help.
+### Multi-Protocol Request Builder
+- **Methods & Protocols**: `GET`, `QUERY`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`, **WebSocket (`WS`)**, **SSE**, **gRPC**, and **MQTT**.
+- **Postman / Bruno-Style Tabs**:
+  - **Params**: Bidirectional query parameter sync with the URL bar.
+  - **Auth**: `No Auth`, `Bearer Token`, `Basic Auth`, `API Key`, `OAuth 2.0`, `Digest Auth`, and `AWS SigV4`.
+  - **Headers**: Key-value header editor with variable support.
+  - **Body**: `none`, `JSON`, `form-data` (multipart with file uploads), `x-www-form-urlencoded`, `GraphQL`, and `raw`.
+  - **Tests**: Pre-request / post-response test scripts and assertions with pass/fail badges in the response panel.
+  - **Variables**: File-level `@var = value` definitions.
+- **Variable Autocomplete & Live Preview**: Type `{{` in URL, Params, Auth, Headers, or Body fields to autocomplete Environment and Collection variables with live value previews. Hover the URL bar or open the **Request** tab in the right panel to inspect the resolved request.
+
+### Collections, Variants & `.http` Storage
+- **Standard `.http` Files**: Two-way read/write for `.http` files (`###` request blocks, `@var = value`, `http-client.env.json`, `http-client.private.env.json`).
+- **Collections & Request Variants**: Collapse/expand collections, group multiple parameter/payload variants under a request, and organize via Drag & Drop or Right-Click Context Menu (`View Raw .http`, duplicate, move, export).
+- **Drafts (`*.http.tmp`)**: Scratchpad requests stay local and are automatically gitignored (or stored in a custom Drafts directory configured in **Settings**).
+- **Import & Export**:
+  - Paste any **`curl`** command to convert it into a structured request in Drafts or a Collection.
+  - Import **OpenAPI** specs and auto-generate documentation.
+  - Export/import collections as **`.bid`** archive bundles (`.zip` of `.http` files).
+
+### Runner, Mock Server & Environments
+- **Collection Runner**: Execute requests in a collection sequentially and inspect aggregated pass/fail results.
+- **Built-in Mock Server**: Spin up a local mock HTTP server directly from the app for offline API development and testing.
+- **Visual Environments**: Manage `Shared (Git)` (`http-client.env.json`) and `Private (Local only)` (`http-client.private.env.json`) variables in a key-value table.
+- **Themes**: Built-in **Dark**, **Midnight Blue**, and **Light** themes in **Settings**.
+
+### Git Sync & Local-Only Mode
+- **Multi-Workspace**: Switch or add multiple project folders from the header split button.
+- **Unified Git Sync Pill**: Displays active branch, author avatar/name, ahead/behind commit counts, and changed file count. Run **Pull / Commit & Push** directly from the UI.
+- **Conflict Resolver**: Built-in merge conflict resolution (`Mine`, `Theirs`, `Keep Both`, `Abort Merge`) when `git pull` hits conflicts in `.http` files.
+- **Local-Only Mode**: Point BidHero at any project repository without tracking `.http` files in Git when you want a purely local workflow.
+
+### Responsive Ergonomic UI
+- **Single-Row Adaptive Header**: Compact top bar with split buttons for Workspaces and Environments, Git status pill, and quick access to Settings & Shortcuts.
+- **Collapsible Panels**: Toggle or drag-resize the left sidebar and right response/preview panel via slim divider handles.
+
+---
+
+## Keyboard Shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Send Request | `⌘ / Ctrl + ↵` |
+| Save Collection / Draft | `⌘ / Ctrl + S` |
+| New Draft | `⌘ / Ctrl + N` |
+| Import cURL | `⌘ / Ctrl + I` |
+| Focus URL Bar | `⌘ / Ctrl + L` |
+| Filter Requests | `⌘ / Ctrl + K` |
+| Git Sync | `⌘ / Ctrl + G` |
+| Environments | `⌘ / Ctrl + E` |
+| Settings | `⌘ / Ctrl + ,` |
+| Shortcuts Help | `?` |
+| Close Modal / Menu | `Esc` |
 
 ---
 
@@ -43,18 +75,26 @@ your-api-project/
 
 ---
 
-## Tech Stack
+## Project Architecture
 
-- **Core Engine**: Rust (`reqwest`, `tokio`, `tokio-tungstenite`, `serde`, `shell-words`)
-- **Desktop Shell**: Tauri v2 (`rfd` native file/folder dialogs, macOS `NSApplication` icon)
-- **Frontend**: TypeScript, Vite, CSS variables (Dark / Midnight / Light themes)
+```text
+bid-hero/
+├── crates/core/        # Rust core engine (.http parser/writer, curl, OpenAPI, auth, runner, mock server, git, .bid bundle)
+├── src-tauri/          # Tauri v2 desktop shell, native dialogs (rfd), IPC commands
+├── src/                # TypeScript + Vite frontend & CSS theme system
+└── .github/workflows/  # Cross-platform CI release workflow
+```
+
+### Tech Stack
+- **Core Engine**: Rust (`reqwest`, `tokio`, `tokio-tungstenite`, `rumqttc`, `serde`, `serde_yaml`, `zip`, `shell-words`, `sha2`, `hmac`, `md-5`)
+- **Desktop Shell**: Tauri v2
+- **Frontend**: TypeScript, Vite, CSS Custom Properties
 
 ---
 
 ## Getting Started
 
 ### Prerequisites
-
 - **Rust** (`rustc` / `cargo`)
 - **Node.js** (v20+ recommended) & `npm`
 - **Linux only**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`
@@ -69,7 +109,13 @@ npm run tauri dev
 ### Run Tests & Build
 
 ```bash
+# Run Rust core unit tests
 cargo test -p http-client-core
+
+# Typecheck / build frontend
+npm run build
+
+# Build native desktop installer
 npm run tauri build
 ```
 
@@ -77,7 +123,7 @@ npm run tauri build
 
 ## CI / Cross-Platform Releases
 
-GitHub Actions (`.github/workflows/build-dmg.yml`) automatically builds installers for all three desktop platforms on push to `main` / `master`, tag push (`v*`), or manual `workflow_dispatch`:
+GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.yml)) automatically builds installers for all three desktop platforms on push to `main` / `master`, tag push (`v*`), or manual `workflow_dispatch`:
 
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
