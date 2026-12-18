@@ -68,10 +68,9 @@ jobs:
               target/release/bundle/nsis/*.exe
           - platform: ubuntu-22.04
             artifact_name: BidHero-Linux
-            bundles: deb,appimage
+            bundles: deb
             artifact_paths: |
               target/release/bundle/deb/*.deb
-              target/release/bundle/appimage/*.AppImage
 
     runs-on: ${{ matrix.platform }}
     permissions:

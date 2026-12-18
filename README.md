@@ -146,7 +146,7 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
-- **Linux (`ubuntu-22.04`)**: `.deb`, `.AppImage`
+- **Linux (`ubuntu-22.04`)**: `.deb`
 
 ---
 
