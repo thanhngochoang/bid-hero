@@ -1476,6 +1476,13 @@ kbd {
   color: var(--accent);
   font-weight: 600;
 }
+.collection-crumb.clickable {
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.collection-crumb.clickable:hover {
+  color: var(--accent);
+}
 .workspace-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;

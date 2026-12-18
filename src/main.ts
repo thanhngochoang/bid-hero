@@ -131,6 +131,10 @@ const moreToolsDropdown = new Dropdown(
   $<HTMLButtonElement>("moreToolsBtn"),
   $<HTMLDivElement>("moreToolsMenu")
 );
+const saveDropdown = new Dropdown(
+  $<HTMLButtonElement>("saveSplitTrigger"),
+  $<HTMLDivElement>("saveSplitMenu")
+);
 let activeEnvName = "";
 const collectionsTree = $<HTMLDivElement>("collectionsTree");
 const draftsTree = $<HTMLDivElement>("draftsTree");
@@ -1495,7 +1499,11 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   } else {
     reqAuthorBadge.classList.add("hidden");
   }
-  $("moveDraftToColBtn").classList.toggle("hidden", !node.is_draft);
+  activeCollectionLabel.classList.add("clickable");
+  activeCollectionLabel.title = node.is_draft
+    ? "Draft — click to move to a Collection"
+    : "Click to move request to another Collection";
+  renderSaveMenu();
 
   renderVisualBuilder();
   renderSidebarTree();
@@ -2204,11 +2212,34 @@ $("newDraftBtn").onclick = async () => {
   }
 };
 
+function renderSaveMenu() {
+  const cols = treeNodes.filter((n) => !n.is_draft && n.file_path !== activeNode?.file_path);
+  const options = [
+    {
+      value: "__move__",
+      label: activeNode?.is_draft ? "Move to Collection..." : "Move to Another Collection...",
+      onSelect: () => {
+        if (activeNode) openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
+        else openSaveTargetModal();
+      },
+    },
+    ...cols.map((c) => ({
+      value: c.file_path,
+      label: `→ ${c.display_name}`,
+      onSelect: () => {
+        if (activeNode) {
+          handleMoveRequest(activeNode.file_path, activeRequestIndex, c.file_path, activeNode.is_draft);
+        }
+      },
+    })),
+  ];
+  saveDropdown.setOptions(options);
+}
+
 $("saveFileBtn").onclick = saveCurrentCollection;
-$("moveDraftToColBtn").onclick = () => {
-  if (activeNode && activeNode.is_draft) {
-    openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
-  }
+activeCollectionLabel.onclick = () => {
+  if (activeNode) openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
+  else openSaveTargetModal();
 };
 $("sendBtn").onclick = sendActiveRequest;
 $("copyRespBtn").onclick = async () => {

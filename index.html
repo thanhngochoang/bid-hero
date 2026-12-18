@@ -109,8 +109,11 @@
                 <span id="reqAuthorBadge" class="author-pill hidden"></span>
               </div>
               <div class="toolbar-actions">
-                <button id="moveDraftToColBtn" class="btn btn-primary btn-xs hidden" type="button" title="Move this draft into a Collection">Move to Collection</button>
-                <button id="saveFileBtn" class="btn btn-secondary">Save (⌘S)</button>
+                <div class="split-btn-group method-dropdown">
+                  <button id="saveFileBtn" class="btn btn-secondary split-main" type="button">Save (⌘S)</button>
+                  <button id="saveSplitTrigger" class="btn btn-secondary split-arrow" type="button" aria-haspopup="menu" aria-expanded="false" title="Move / Save options">▾</button>
+                  <div id="saveSplitMenu" class="method-menu hidden" style="right:0;left:auto;min-width:195px;"></div>
+                </div>
               </div>
             </div>
 
