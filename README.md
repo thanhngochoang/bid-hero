@@ -13,6 +13,16 @@
 
 ---
 
+## Screenshots
+
+### Dark Theme — Request Builder & Response Inspector
+![BidHero Dark Theme](docs/screenshots/bidhero-dark.png)
+
+### Light Theme — Resolved HTTP Request Preview
+![BidHero Light Theme](docs/screenshots/bidhero-light.png)
+
+---
+
 ## Key Features
 
 ### Multi-Protocol Request Builder
