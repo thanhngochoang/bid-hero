@@ -1679,14 +1679,124 @@ async function loadWorkspaceContents() {
   loadedEnvs = envs.merged || {};
   renderEnvDropdown(envs.names, activeEnvName || envs.names[0] || "");
   renderSidebarTree();
+  if (!activeNode && treeNodes.length > 0 && treeNodes[0].requests.length > 0) {
+    await selectRequest(treeNodes[0], 0);
+  }
 }
 
+function openSaveTargetModal() {
+  const req = getActiveReq();
+  $<HTMLInputElement>("saveReqNameInput").value = req.name || `${req.method} ${req.url}`;
+  const sel = $<HTMLSelectElement>("saveTargetSelect");
+  sel.innerHTML = "";
+
+  const cols = treeNodes.filter((n) => !n.is_draft);
+  for (const col of cols) {
+    const opt = document.createElement("option");
+    opt.value = col.file_path;
+    opt.textContent = `📁 ${col.display_name} (${col.file_path})`;
+    sel.appendChild(opt);
+  }
+  const newOpt = document.createElement("option");
+  newOpt.value = "__new__";
+  newOpt.textContent = "+ Create new collection...";
+  sel.appendChild(newOpt);
+
+  const draftOpt = document.createElement("option");
+  draftOpt.value = "__draft__";
+  draftOpt.textContent = "📝 Save as Draft (*.http.tmp)";
+  sel.appendChild(draftOpt);
+
+  sel.value = cols.length > 0 ? cols[0].file_path : "__new__";
+  $("saveNewColGroup").classList.toggle("hidden", sel.value !== "__new__");
+  $<HTMLInputElement>("saveNewColInput").value = "";
+  $("saveTargetModal").classList.remove("hidden");
+}
+
+$<HTMLSelectElement>("saveTargetSelect").onchange = () => {
+  const val = $<HTMLSelectElement>("saveTargetSelect").value;
+  $("saveNewColGroup").classList.toggle("hidden", val !== "__new__");
+};
+
+$("confirmSaveTargetBtn").onclick = async () => {
+  const req = getActiveReq();
+  const reqName = $<HTMLInputElement>("saveReqNameInput").value.trim() || `${req.method} ${req.url}`;
+  req.name = reqName;
+  reqNameInput.value = reqName;
+
+  const target = $<HTMLSelectElement>("saveTargetSelect").value;
+  if (target === "__draft__") {
+    const draftName = reqName.toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || `draft-${Math.floor(Date.now() / 1000)}`;
+    if (isTauri() && activeWorkspace) {
+      const content = await invoke<string>("serialize_http_content", {
+        parsed: { file_vars: currentDoc.file_vars, collection_auth: [], requests: [req] },
+      });
+      const fullPath = await invoke<string>("save_draft", {
+        workspacePath: activeWorkspace,
+        name: draftName,
+        content,
+      });
+      await loadWorkspaceContents();
+      const created = treeNodes.find((n) => n.is_draft && fullPath.endsWith(n.file_path));
+      if (created) await selectRequest(created, 0);
+    } else {
+      const rel = `${draftName}.http.tmp`;
+      previewDocs[rel] = { file_vars: {}, collection_auth: [], requests: [{ ...req, index: 0 }] };
+      await loadWorkspaceContents();
+      const created = treeNodes.find((n) => n.file_path === rel);
+      if (created) await selectRequest(created, 0);
+    }
+    $("saveTargetModal").classList.add("hidden");
+    return showToast("Saved to Drafts");
+  }
+
+  let relPath = target;
+  if (target === "__new__") {
+    const raw = $<HTMLInputElement>("saveNewColInput").value.trim();
+    if (!raw) return showToast("Enter a collection name");
+    relPath = raw.endsWith(".http") ? raw : `${raw}.http`;
+  }
+
+  if (isTauri() && activeWorkspace) {
+    let targetDoc: ParsedHttpFile = { file_vars: {}, collection_auth: [], requests: [] };
+    if (target !== "__new__") {
+      const existing = await invoke<string>("read_http_file", { path: resolveFilePath(relPath) });
+      targetDoc = await invoke<ParsedHttpFile>("parse_http_content", { content: existing });
+    }
+    const newIndex = targetDoc.requests.length;
+    targetDoc.requests.push({ ...req, index: newIndex });
+    const serialized = await invoke<string>("serialize_http_content", { parsed: targetDoc });
+    await invoke("save_http_file", { path: resolveFilePath(relPath), content: serialized });
+    await loadWorkspaceContents();
+    const savedNode = treeNodes.find((n) => n.file_path === relPath);
+    if (savedNode) await selectRequest(savedNode, newIndex);
+  } else {
+    const targetDoc = previewDocs[relPath] || { file_vars: {}, collection_auth: [], requests: [] };
+    const newIndex = targetDoc.requests.length;
+    targetDoc.requests.push({ ...req, index: newIndex });
+    previewDocs[relPath] = targetDoc;
+    await loadWorkspaceContents();
+    const savedNode = treeNodes.find((n) => n.file_path === relPath);
+    if (savedNode) await selectRequest(savedNode, newIndex);
+  }
+
+  $("saveTargetModal").classList.add("hidden");
+  showToast(`Saved to ${relPath}`);
+};
+
 async function saveCurrentCollection() {
+  if (isTauri() && !activeWorkspace) {
+    showToast("Add or open a workspace first");
+    return openAddWorkspace();
+  }
+  if (!activeNode) {
+    openSaveTargetModal();
+    return;
+  }
   if (!isTauri()) {
     renderSidebarTree();
     return showToast("Saved (preview)");
   }
-  if (!activeWorkspace || !activeNode) return showToast("Select a collection or draft first");
 
   const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
   await invoke("save_http_file", {

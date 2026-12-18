@@ -496,6 +496,32 @@
       </div>
     </div>
 
+    <!-- Save Request to Collection Modal -->
+    <div id="saveTargetModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Save Request to Collection</h3>
+          <button class="icon-btn close-modal" data-modal="saveTargetModal">✕</button>
+        </div>
+        <div class="field-group">
+          <label>Request Name</label>
+          <input id="saveReqNameInput" class="input" type="text" placeholder="e.g. Get Users" />
+        </div>
+        <div class="field-group">
+          <label>Target Collection</label>
+          <select id="saveTargetSelect" class="select" style="max-width:none;width:100%"></select>
+        </div>
+        <div id="saveNewColGroup" class="field-group hidden">
+          <label>New Collection File Name</label>
+          <input id="saveNewColInput" class="input" type="text" placeholder="e.g. users or auth/tokens" />
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost close-modal" data-modal="saveTargetModal">Cancel</button>
+          <button id="confirmSaveTargetBtn" class="btn btn-primary" type="button">Save Request</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Right-Click Context Menu -->
     <div id="contextMenu" class="context-menu hidden"></div>
 
