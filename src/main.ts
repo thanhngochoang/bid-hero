@@ -1,0 +1,2986 @@
+import { invoke } from "@tauri-apps/api/core";
+
+interface SavedWorkspace {
+  name: string;
+  path: string;
+  local_only?: boolean;
+}
+
+interface CollectionRequestItem {
+  index: number;
+  name: string;
+  method: string;
+  url: string;
+  author?: string | null;
+  author_email?: string | null;
+  updated_at?: string | null;
+}
+
+interface GitChangedFile {
+  status: string;
+  path: string;
+  last_author?: string | null;
+  last_author_email?: string | null;
+  updated_at?: string | null;
+}
+
+interface GitRepoInfo {
+  is_git_repo: boolean;
+  branch: string;
+  user_name: string;
+  user_email: string;
+  remote_url: string;
+  ahead?: number;
+  behind?: number;
+  changed_count?: number;
+}
+
+interface CollectionNode {
+  display_name: string;
+  file_path: string;
+  is_draft: boolean;
+  requests: CollectionRequestItem[];
+}
+
+interface AssertionOutcome {
+  rule: string;
+  passed: boolean;
+  detail: string;
+}
+
+interface ParsedRequest {
+  index: number;
+  name: string;
+  method: string;
+  url: string;
+  protocol: string;
+  headers: [string, string][];
+  body: string | null;
+  start_line: number;
+  asserts?: string[];
+  extracts?: [string, string][];
+}
+
+interface ParsedHttpFile {
+  file_vars: Record<string, string>;
+  requests: ParsedRequest[];
+}
+
+interface ExecutionResult {
+  status: number;
+  status_text: string;
+  elapsed_ms: number;
+  size_bytes: number;
+  headers: [string, string][];
+  body: string;
+  assertions?: AssertionOutcome[];
+  extracted_vars?: Record<string, string>;
+}
+
+interface CollectionRunReport {
+  collection_name: string;
+  total: number;
+  passed: number;
+  failed: number;
+  total_elapsed_ms: number;
+  steps: {
+    index: number;
+    name: string;
+    method: string;
+    url: string;
+    status?: number | null;
+    elapsed_ms: number;
+    passed: boolean;
+    error?: string | null;
+    assertions: AssertionOutcome[];
+    extracted_vars: Record<string, string>;
+  }[];
+}
+
+interface MockStatusDto {
+  running: boolean;
+  port?: number | null;
+  routes: { method: string; path: string; collection: string; name: string }[];
+}
+
+interface AppSettings {
+  theme: string;
+  drafts_dir: string | null;
+}
+
+const isTauri = () =>
+  Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+let workspaces: SavedWorkspace[] = [];
+let activeWorkspace: string | null = null;
+let treeNodes: CollectionNode[] = [];
+let activeNode: CollectionNode | null = null;
+let activeRequestIndex = 0;
+let loadedEnvs: Record<string, Record<string, unknown>> = {
+  dev: { baseUrl: "https://jsonplaceholder.typicode.com" },
+};
+
+// In-memory preview data for standalone browser mode
+const previewDocs: Record<string, ParsedHttpFile> = {
+  "users.http": {
+    file_vars: { baseUrl: "https://jsonplaceholder.typicode.com" },
+    requests: [
+      {
+        index: 0,
+        name: "List Users",
+        method: "GET",
+        url: "{{baseUrl}}/users?limit=5",
+        protocol: "Http",
+        headers: [["Accept", "application/json"]],
+        body: null,
+        start_line: 0,
+      },
+      {
+        index: 1,
+        name: "Create User (Default)",
+        method: "POST",
+        url: "{{baseUrl}}/users",
+        protocol: "Http",
+        headers: [["Content-Type", "application/json"]],
+        body: '{\n  "name": "Alice",\n  "role": "user"\n}',
+        start_line: 5,
+      },
+      {
+        index: 2,
+        name: "Create User (Admin)",
+        method: "POST",
+        url: "{{baseUrl}}/users?notify=true",
+        protocol: "Http",
+        headers: [["Content-Type", "application/json"]],
+        body: '{\n  "name": "Bob",\n  "role": "admin"\n}',
+        start_line: 12,
+      },
+    ],
+  },
+  "auth.http": {
+    file_vars: {},
+    requests: [
+      {
+        index: 0,
+        name: "Login",
+        method: "POST",
+        url: "{{baseUrl}}/auth/login",
+        protocol: "Http",
+        headers: [["Content-Type", "application/json"]],
+        body: '{\n  "email": "dev@example.com"\n}',
+        start_line: 0,
+      },
+    ],
+  },
+  "scratch.http.tmp": {
+    file_vars: {},
+    requests: [
+      {
+        index: 0,
+        name: "Test Webhook",
+        method: "GET",
+        url: "https://httpbin.org/get",
+        protocol: "Http",
+        headers: [],
+        body: null,
+        start_line: 0,
+      },
+    ],
+  },
+};
+
+let currentDoc: ParsedHttpFile = previewDocs["users.http"];
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const workspaceTrigger = $<HTMLButtonElement>("workspaceTrigger");
+const workspaceTriggerLabel = $<HTMLSpanElement>("workspaceTriggerLabel");
+const workspaceMenu = $<HTMLDivElement>("workspaceMenu");
+const envSelect = $<HTMLSelectElement>("envSelect");
+const collectionsTree = $<HTMLDivElement>("collectionsTree");
+const draftsTree = $<HTMLDivElement>("draftsTree");
+const sidebarFilter = $<HTMLInputElement>("sidebarFilter");
+
+const activeCollectionLabel = $<HTMLSpanElement>("activeCollectionLabel");
+const activeFileBadge = $<HTMLSpanElement>("activeFileBadge");
+const reqNameInput = $<HTMLInputElement>("reqNameInput");
+
+const methodDropdown = $<HTMLDivElement>("methodDropdown");
+const methodTrigger = $<HTMLButtonElement>("methodTrigger");
+const methodTriggerLabel = $<HTMLSpanElement>("methodTriggerLabel");
+const methodMenu = $<HTMLDivElement>("methodMenu");
+const urlInput = $<HTMLInputElement>("urlInput");
+
+function setMethodUI(method: string) {
+  const m = method.toUpperCase();
+  methodDropdown.dataset.value = m;
+  methodTriggerLabel.textContent = m === "WEBSOCKET" ? "WS" : m === "GRPC" ? "gRPC" : m;
+  methodTrigger.className = `method-trigger method-pill-${m}`;
+}
+const bodyEditor = $<HTMLTextAreaElement>("bodyEditor");
+const bodyTypeSelect = $<HTMLSelectElement>("bodyTypeSelect");
+const authTypeSelect = $<HTMLSelectElement>("authTypeSelect");
+const authFields = $<HTMLDivElement>("authFields");
+
+let envPrivateMode = false;
+let currentGitInfo: GitRepoInfo = {
+  is_git_repo: true,
+  branch: "main",
+  user_name: "TonyH",
+  user_email: "tony@example.com",
+  remote_url: "git@github.com:team/api-workspace.git",
+  ahead: 2,
+  behind: 1,
+  changed_count: 2,
+};
+const reqAuthorBadge = $<HTMLSpanElement>("reqAuthorBadge");
+const respStatus = $<HTMLSpanElement>("respStatus");
+const urlPreviewTooltip = $<HTMLDivElement>("urlPreviewTooltip");
+const requestPreviewPane = $<HTMLPreElement>("requestPreviewPane");
+const respTime = $<HTMLSpanElement>("respTime");
+const respSize = $<HTMLSpanElement>("respSize");
+const responseBody = $<HTMLPreElement>("responseBody");
+const responseHeaders = $<HTMLDivElement>("responseHeaders");
+const contextMenu = $<HTMLDivElement>("contextMenu");
+const varAutocomplete = $<HTMLDivElement>("varAutocomplete");
+
+function resolveVarsMap(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const activeEnv = envSelect.value;
+  if (activeEnv && loadedEnvs[activeEnv]) {
+    for (const [k, v] of Object.entries(loadedEnvs[activeEnv])) {
+      out[k] = typeof v === "string" ? v : JSON.stringify(v);
+    }
+  }
+  for (const [k, v] of Object.entries(currentDoc.file_vars || {})) {
+    out[k] = v;
+  }
+  return out;
+}
+
+function interpolateText(text: string, vars: Record<string, string>): string {
+  return text.replace(/\{\{([^}]+)\}\}/g, (full, key: string) => {
+    const k = key.trim();
+    return k in vars ? vars[k] : full;
+  });
+}
+
+function updateRequestPreview() {
+  const req = getActiveReq();
+  const vars = resolveVarsMap();
+  const resolvedUrl = interpolateText(req.url, vars);
+
+  // Update hover tooltip HTML (highlight any remaining unresolved {{var}})
+  const escaped = resolvedUrl
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/(\{\{[^}]+\}\})/g, '<span class="url-unresolved">$1</span>');
+  urlPreviewTooltip.innerHTML = `<span class="url-preview-label">Resolved URL</span>${escaped}`;
+
+  // Update Right Panel "Request" tab preview
+  const lines: string[] = [`${req.method} ${resolvedUrl}`];
+  for (const [k, v] of req.headers) {
+    lines.push(`${interpolateText(k, vars)}: ${interpolateText(v, vars)}`);
+  }
+  if (req.body && req.body.trim()) {
+    lines.push("");
+    lines.push(interpolateText(req.body, vars));
+  }
+  requestPreviewPane.textContent = lines.join("\n");
+}
+
+interface FormFieldRow {
+  key: string;
+  kind: "text" | "file";
+  value: string;
+}
+
+const MULTIPART_BOUNDARY = "BidHeroBoundary";
+
+function parseBodyToFormFields(req: ParsedRequest): {
+  mode: "form-data" | "urlencoded" | null;
+  fields: FormFieldRow[];
+} {
+  const ct = req.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1].toLowerCase() || "";
+  if (ct.includes("multipart/form-data")) {
+    const boundaryMatch = ct.match(/boundary=([^;]+)/i);
+    const boundary = boundaryMatch ? boundaryMatch[1].replace(/"/g, "").trim() : MULTIPART_BOUNDARY;
+    const raw = req.body || "";
+    const fields: FormFieldRow[] = [];
+    for (const chunk of raw.split(`--${boundary}`)) {
+      const c = chunk.trim();
+      if (!c || c === "--" || c.startsWith("--")) continue;
+      const lines = c.split(/\r?\n/);
+      let name = "";
+      let inBody = false;
+      const bodyLines: string[] = [];
+      for (const line of lines) {
+        if (!inBody) {
+          if (line.trim() === "") {
+            inBody = true;
+            continue;
+          }
+          const m = line.match(/name="([^"]+)"/);
+          if (m) name = m[1];
+        } else {
+          bodyLines.push(line);
+        }
+      }
+      if (name) {
+        const val = bodyLines.join("\n").trim();
+        if (val.startsWith("<")) {
+          fields.push({ key: name, kind: "file", value: val.slice(1).trim() });
+        } else {
+          fields.push({ key: name, kind: "text", value: val });
+        }
+      }
+    }
+    return { mode: "form-data", fields };
+  }
+
+  if (ct.includes("application/x-www-form-urlencoded")) {
+    const raw = (req.body || "").trim();
+    const fields: FormFieldRow[] = raw
+      ? raw.split("&").map((p) => {
+          const eq = p.indexOf("=");
+          if (eq === -1) return { key: decodeURIComponent(p), kind: "text", value: "" };
+          return {
+            key: decodeURIComponent(p.slice(0, eq)),
+            kind: "text",
+            value: decodeURIComponent(p.slice(eq + 1)),
+          };
+        })
+      : [];
+    return { mode: "urlencoded", fields };
+  }
+
+  return { mode: null, fields: [] };
+}
+
+function serializeFormFieldsToReq(
+  req: ParsedRequest,
+  mode: "form-data" | "urlencoded",
+  fields: FormFieldRow[]
+) {
+  req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "content-type");
+  if (mode === "form-data") {
+    req.headers.push(["Content-Type", `multipart/form-data; boundary=${MULTIPART_BOUNDARY}`]);
+    const valid = fields.filter((f) => f.key.trim());
+    if (valid.length === 0) {
+      req.body = null;
+      return;
+    }
+    const parts = valid.map((f) => {
+      if (f.kind === "file") {
+        const fname = f.value.split(/[/\\]/).pop() || "file";
+        return `--${MULTIPART_BOUNDARY}\nContent-Disposition: form-data; name="${f.key}"; filename="${fname}"\n\n< ${f.value}`;
+      }
+      return `--${MULTIPART_BOUNDARY}\nContent-Disposition: form-data; name="${f.key}"\n\n${f.value}`;
+    });
+    req.body = parts.join("\n") + `\n--${MULTIPART_BOUNDARY}--`;
+  } else {
+    req.headers.push(["Content-Type", "application/x-www-form-urlencoded"]);
+    const valid = fields.filter((f) => f.key.trim());
+    req.body = valid.length
+      ? valid.map((f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(f.value)}`).join("&")
+      : null;
+  }
+}
+
+function renderFormBodyTable(req: ParsedRequest, mode: "form-data" | "urlencoded", fields: FormFieldRow[]) {
+  const table = $("formBodyTable");
+  table.innerHTML = "";
+  if (fields.length === 0) {
+    table.innerHTML = `<div class="empty-hint">No fields yet. Click + Add Field above.</div>`;
+    return;
+  }
+
+  fields.forEach((f, idx) => {
+    const row = document.createElement("div");
+    row.className = mode === "form-data" ? "form-row" : "kv-row";
+
+    const kIn = document.createElement("input");
+    kIn.className = "kv-input";
+    kIn.placeholder = "field name";
+    kIn.value = f.key;
+    kIn.oninput = () => {
+      fields[idx].key = kIn.value;
+      serializeFormFieldsToReq(req, mode, fields);
+      updateRequestPreview();
+    };
+    row.appendChild(kIn);
+
+    if (mode === "form-data") {
+      const kindSel = document.createElement("select");
+      kindSel.className = "select form-type-select";
+      kindSel.innerHTML = `<option value="text">Text</option><option value="file">File</option>`;
+      kindSel.value = f.kind;
+      kindSel.onchange = () => {
+        fields[idx].kind = kindSel.value as "text" | "file";
+        fields[idx].value = "";
+        serializeFormFieldsToReq(req, mode, fields);
+        renderFormBodyTable(req, mode, fields);
+        updateRequestPreview();
+      };
+      row.appendChild(kindSel);
+    }
+
+    if (mode === "form-data" && f.kind === "file") {
+      const cell = document.createElement("div");
+      cell.className = "file-picker-cell";
+
+      const pathIn = document.createElement("input");
+      pathIn.className = "kv-input";
+      pathIn.placeholder = "/path/to/file";
+      pathIn.value = f.value;
+      pathIn.oninput = () => {
+        fields[idx].value = pathIn.value;
+        serializeFormFieldsToReq(req, mode, fields);
+        updateRequestPreview();
+      };
+
+      const browseBtn = document.createElement("button");
+      browseBtn.type = "button";
+      browseBtn.className = "btn btn-secondary btn-xs";
+      browseBtn.textContent = "File...";
+      browseBtn.onclick = async () => {
+        if (!isTauri()) return showToast("Enter file path or run `npm run tauri dev` to pick file");
+        const picked = await invoke<string | null>("pick_file");
+        if (picked) {
+          fields[idx].value = picked;
+          pathIn.value = picked;
+          serializeFormFieldsToReq(req, mode, fields);
+          updateRequestPreview();
+        }
+      };
+
+      cell.append(pathIn, browseBtn);
+      row.appendChild(cell);
+    } else {
+      const vIn = document.createElement("input");
+      vIn.className = "kv-input";
+      vIn.placeholder = "value";
+      vIn.value = f.value;
+      vIn.oninput = () => {
+        fields[idx].value = vIn.value;
+        serializeFormFieldsToReq(req, mode, fields);
+        updateRequestPreview();
+      };
+      row.appendChild(vIn);
+    }
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.onclick = () => {
+      fields.splice(idx, 1);
+      serializeFormFieldsToReq(req, mode, fields);
+      renderFormBodyTable(req, mode, fields);
+      updateRequestPreview();
+    };
+    row.appendChild(del);
+
+    table.appendChild(row);
+  });
+}
+
+function renderBodySection(req: ParsedRequest) {
+  const isGql = req.headers.some(
+    ([k, v]) => k.toLowerCase() === "x-request-type" && v.toLowerCase() === "graphql"
+  );
+  const formParsed = parseBodyToFormFields(req);
+
+  if (formParsed.mode) {
+    bodyTypeSelect.value = formParsed.mode;
+    $("formBodyTable").classList.remove("hidden");
+    $("addFormFieldBtn").classList.remove("hidden");
+    $("formatBodyBtn").classList.add("hidden");
+    bodyEditor.classList.add("hidden");
+    renderFormBodyTable(req, formParsed.mode, formParsed.fields);
+    return;
+  }
+
+  $("formBodyTable").classList.add("hidden");
+  $("addFormFieldBtn").classList.add("hidden");
+  $("formatBodyBtn").classList.remove("hidden");
+  bodyEditor.classList.remove("hidden");
+
+  const ct = req.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1].toLowerCase() || "";
+  if (isGql) bodyTypeSelect.value = "graphql";
+  else if (ct.includes("application/json")) bodyTypeSelect.value = "json";
+  else if (!req.body) bodyTypeSelect.value = "none";
+  else if (req.body.trim().startsWith("{") || req.body.trim().startsWith("[")) bodyTypeSelect.value = "json";
+  else bodyTypeSelect.value = "raw";
+  bodyEditor.value = req.body ?? "";
+}
+
+// Variable Autocomplete (`{{...`)
+let acTarget: HTMLInputElement | HTMLTextAreaElement | null = null;
+let acStartIdx = -1;
+let acItems: [string, string][] = [];
+let acSelected = 0;
+
+function hideVarAutocomplete() {
+  varAutocomplete.classList.add("hidden");
+  acTarget = null;
+  acStartIdx = -1;
+  acItems = [];
+}
+
+function applyVarAutocomplete(varName: string) {
+  if (!acTarget || acStartIdx < 0) return;
+  const el = acTarget;
+  const cursor = el.selectionStart ?? el.value.length;
+  const before = el.value.slice(0, acStartIdx);
+  const after = el.value.slice(cursor);
+  const suffix = after.startsWith("}}") ? "" : "}}";
+  const inserted = `{{${varName}${suffix}`;
+  el.value = before + inserted + after;
+  const nextPos = before.length + inserted.length;
+  el.setSelectionRange(nextPos, nextPos);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  hideVarAutocomplete();
+}
+
+function renderVarAutocomplete(el: HTMLInputElement | HTMLTextAreaElement) {
+  const cursor = el.selectionStart ?? el.value.length;
+  const textBefore = el.value.slice(0, cursor);
+  const openIdx = textBefore.lastIndexOf("{{");
+  const closeIdx = textBefore.lastIndexOf("}}");
+  if (openIdx === -1 || closeIdx > openIdx) {
+    hideVarAutocomplete();
+    return;
+  }
+
+  const query = textBefore.slice(openIdx + 2).toLowerCase();
+  if (query.includes("\n") || query.includes(" ")) {
+    hideVarAutocomplete();
+    return;
+  }
+
+  const vars = resolveVarsMap();
+  const matches = Object.entries(vars).filter(([k]) => k.toLowerCase().includes(query));
+  if (matches.length === 0) {
+    hideVarAutocomplete();
+    return;
+  }
+
+  acTarget = el;
+  acStartIdx = openIdx;
+  acItems = matches;
+  if (acSelected >= acItems.length) acSelected = 0;
+
+  varAutocomplete.innerHTML = "";
+  matches.forEach(([k, v], idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "var-ac-item" + (idx === acSelected ? " active" : "");
+    btn.innerHTML = `<span class="var-ac-key">{{${k}}}</span><span class="var-ac-val">${v}</span>`;
+    btn.onmousedown = (e) => {
+      e.preventDefault();
+      applyVarAutocomplete(k);
+    };
+    varAutocomplete.appendChild(btn);
+  });
+
+  const rect = el.getBoundingClientRect();
+  let topPos = rect.bottom + 4;
+  if (el instanceof HTMLTextAreaElement) {
+    const lineNum = textBefore.split("\n").length;
+    const lineHeight = 20;
+    topPos = rect.top + 12 + lineNum * lineHeight - el.scrollTop + 4;
+  }
+  varAutocomplete.style.left = `${Math.min(rect.left + 12, window.innerWidth - 260)}px`;
+  varAutocomplete.style.top = `${Math.max(46, Math.min(topPos, window.innerHeight - 210))}px`;
+  varAutocomplete.classList.remove("hidden");
+}
+
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (
+    t instanceof HTMLInputElement ||
+    t instanceof HTMLTextAreaElement
+  ) {
+    if (t.id === "urlInput" || t.id === "bodyEditor" || t.classList.contains("kv-input")) {
+      renderVarAutocomplete(t);
+    }
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (varAutocomplete.classList.contains("hidden") || acItems.length === 0) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    acSelected = (acSelected + 1) % acItems.length;
+    if (acTarget) renderVarAutocomplete(acTarget);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    acSelected = (acSelected - 1 + acItems.length) % acItems.length;
+    if (acTarget) renderVarAutocomplete(acTarget);
+  } else if (e.key === "Enter" || e.key === "Tab") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    applyVarAutocomplete(acItems[acSelected][0]);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    hideVarAutocomplete();
+  }
+}, true);
+
+function serializeDocLocal(doc: ParsedHttpFile): string {
+  const lines: string[] = [];
+  const varKeys = Object.keys(doc.file_vars).sort();
+  if (varKeys.length > 0) {
+    for (const k of varKeys) lines.push(`@${k} = ${doc.file_vars[k]}`);
+    lines.push("");
+  }
+  doc.requests.forEach((req, idx) => {
+    if (idx > 0) lines.push("");
+    lines.push(`### ${req.name || `${req.method} ${req.url}`}`);
+    lines.push(`${req.method} ${req.url}`);
+    for (const [k, v] of req.headers) lines.push(`${k}: ${v}`);
+    if (req.body && req.body.trim()) {
+      lines.push("");
+      lines.push(req.body.trim());
+    }
+  });
+  return lines.join("\n") + "\n";
+}
+
+async function openRawModalForNode(node: CollectionNode) {
+  let raw = "";
+  if (isTauri() && activeWorkspace) {
+    raw = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+  } else {
+    raw = serializeDocLocal(previewDocs[node.file_path] ?? currentDoc);
+  }
+  $("rawModalTitle").textContent = node.file_path;
+  $("rawModalContent").textContent = raw;
+  $("rawModal").classList.remove("hidden");
+}
+
+function hideContextMenu() {
+  contextMenu.classList.add("hidden");
+}
+
+function showContextMenu(x: number, y: number, items: HTMLElement[]) {
+  contextMenu.innerHTML = "";
+  items.forEach((el) => contextMenu.appendChild(el));
+  contextMenu.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
+  contextMenu.style.top = `${Math.min(y, window.innerHeight - 260)}px`;
+  contextMenu.classList.remove("hidden");
+}
+
+function makeCtxBtn(label: string, onClick: () => void, danger = false): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "ctx-item" + (danger ? " ctx-danger" : "");
+  b.textContent = label;
+  b.onclick = (e) => {
+    e.stopPropagation();
+    hideContextMenu();
+    onClick();
+  };
+  return b;
+}
+
+function makeCtxSep(): HTMLDivElement {
+  const d = document.createElement("div");
+  d.className = "ctx-sep";
+  return d;
+}
+
+async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
+  if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    doc.requests.splice(reqIndex, 1);
+    if (node.is_draft && doc.requests.length === 0) {
+      await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+    } else {
+      const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+      await invoke("save_http_file", {
+        path: `${activeWorkspace}/${node.file_path}`,
+        content: updated,
+      });
+    }
+  } else {
+    const doc = previewDocs[node.file_path];
+    if (!doc) return;
+    doc.requests.splice(reqIndex, 1);
+    if (node.is_draft && doc.requests.length === 0) delete previewDocs[node.file_path];
+  }
+  await loadWorkspaceContents();
+  showToast("Request deleted");
+}
+
+async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
+  if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const orig = doc.requests[reqIndex];
+    if (!orig) return;
+    doc.requests.push({ ...orig, index: doc.requests.length, name: `${orig.name} (copy)` });
+    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    await invoke("save_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+      content: updated,
+    });
+  } else {
+    const doc = previewDocs[node.file_path];
+    const orig = doc?.requests[reqIndex];
+    if (!orig) return;
+    doc.requests.push({ ...orig, index: doc.requests.length, name: `${orig.name} (copy)` });
+  }
+  await loadWorkspaceContents();
+  showToast("Request duplicated");
+}
+
+function showToast(msg: string) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  setTimeout(() => t.classList.add("hidden"), 2600);
+}
+
+function getActiveReq(): ParsedRequest {
+  if (currentDoc.requests.length === 0) {
+    currentDoc.requests.push({
+      index: 0,
+      name: "New Request",
+      method: "GET",
+      url: "https://httpbin.org/get",
+      protocol: "Http",
+      headers: [],
+      body: null,
+      start_line: 0,
+    });
+  }
+  if (activeRequestIndex >= currentDoc.requests.length) activeRequestIndex = 0;
+  return currentDoc.requests[activeRequestIndex];
+}
+
+function parseQueryFromUrl(url: string): [string, [string, string][]] {
+  const qIdx = url.indexOf("?");
+  if (qIdx === -1) return [url, []];
+  const base = url.slice(0, qIdx);
+  const queryStr = url.slice(qIdx + 1);
+  if (!queryStr) return [base, []];
+  const pairs: [string, string][] = queryStr.split("&").map((part) => {
+    const eq = part.indexOf("=");
+    if (eq === -1) return [decodeURIComponent(part), ""];
+    return [decodeURIComponent(part.slice(0, eq)), decodeURIComponent(part.slice(eq + 1))];
+  });
+  return [base, pairs];
+}
+
+function buildUrlWithQuery(baseUrl: string, params: [string, string][]): string {
+  const [base] = parseQueryFromUrl(baseUrl);
+  const nonEmpty = params.filter(([k]) => k.trim() !== "");
+  if (nonEmpty.length === 0) return base;
+  const qs = nonEmpty
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+  return `${base}?${qs}`;
+}
+
+function renderKVTable(
+  containerId: string,
+  rows: [string, string][],
+  keyPlaceholder: string,
+  valPlaceholder: string,
+  onChange: (next: [string, string][]) => void
+) {
+  const container = $(containerId);
+  container.innerHTML = "";
+  if (rows.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.textContent = "No items yet.";
+    container.appendChild(empty);
+    return;
+  }
+
+  rows.forEach(([k, v], idx) => {
+    const row = document.createElement("div");
+    row.className = "kv-row";
+
+    const kIn = document.createElement("input");
+    kIn.className = "kv-input";
+    kIn.placeholder = keyPlaceholder;
+    kIn.value = k;
+    kIn.oninput = () => {
+      rows[idx][0] = kIn.value;
+      onChange(rows);
+    };
+
+    const vIn = document.createElement("input");
+    vIn.className = "kv-input";
+    vIn.placeholder = valPlaceholder;
+    vIn.value = v;
+    vIn.oninput = () => {
+      rows[idx][1] = vIn.value;
+      onChange(rows);
+    };
+
+    const del = document.createElement("button");
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.onclick = () => {
+      rows.splice(idx, 1);
+      onChange(rows);
+      renderVisualBuilder();
+    };
+
+    row.append(kIn, vIn, del);
+    container.appendChild(row);
+  });
+}
+
+function renderAuthPanel(req: ParsedRequest) {
+  const getH = (name: string) =>
+    req.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
+  const authHeader = req.headers.find(([k]) => k.toLowerCase() === "authorization");
+  const apiKeyHeader = req.headers.find(([k]) => k.toLowerCase() === "x-api-key");
+  const xAuthType = getH("x-auth-type").toLowerCase();
+
+  let mode = "none";
+  if (xAuthType === "oauth2") mode = "oauth2";
+  else if (xAuthType === "digest") mode = "digest";
+  else if (xAuthType === "aws-sigv4") mode = "awssigv4";
+  else if (authHeader) {
+    if (authHeader[1].startsWith("Bearer ")) mode = "bearer";
+    else if (authHeader[1].startsWith("Basic ")) mode = "basic";
+  } else if (apiKeyHeader) {
+    mode = "apikey";
+  }
+
+  authTypeSelect.value = mode;
+  authFields.innerHTML = "";
+
+  const setHeader = (key: string, val: string) => {
+    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== key.toLowerCase());
+    if (val) req.headers.push([key, val]);
+    renderHeadersCount(req);
+    updateRequestPreview();
+  };
+  const esc = (s: string) => s.replace(/"/g, "&quot;");
+
+  if (mode === "bearer") {
+    const token = authHeader ? authHeader[1].slice(7) : "";
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>Bearer Token</label>
+        <input id="bearerInput" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
+      </div>`;
+    $<HTMLInputElement>("bearerInput").oninput = (e) => {
+      const val = (e.target as HTMLInputElement).value;
+      setHeader("Authorization", val ? `Bearer ${val}` : "");
+    };
+  } else if (mode === "basic") {
+    let user = "";
+    let pass = "";
+    if (authHeader) {
+      try {
+        const decoded = atob(authHeader[1].slice(6));
+        const sep = decoded.indexOf(":");
+        user = sep === -1 ? decoded : decoded.slice(0, sep);
+        pass = sep === -1 ? "" : decoded.slice(sep + 1);
+      } catch {
+        // ignore
+      }
+    }
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>Username</label>
+        <input id="basicUser" class="kv-input" type="text" value="${esc(user)}" />
+      </div>
+      <div class="field-group">
+        <label>Password</label>
+        <input id="basicPass" class="kv-input" type="password" value="${esc(pass)}" />
+      </div>`;
+    const updateBasic = () => {
+      const u = $<HTMLInputElement>("basicUser").value;
+      const p = $<HTMLInputElement>("basicPass").value;
+      setHeader("Authorization", u || p ? `Basic ${btoa(`${u}:${p}`)}` : "");
+    };
+    $<HTMLInputElement>("basicUser").oninput = updateBasic;
+    $<HTMLInputElement>("basicPass").oninput = updateBasic;
+  } else if (mode === "apikey") {
+    const val = apiKeyHeader ? apiKeyHeader[1] : "";
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>X-API-Key</label>
+        <input id="apiKeyInput" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
+      </div>`;
+    $<HTMLInputElement>("apiKeyInput").oninput = (e) => {
+      setHeader("X-API-Key", (e.target as HTMLInputElement).value);
+    };
+  } else if (mode === "oauth2") {
+    const authUrl = getH("x-oauth2-auth-url");
+    const tokenUrl = getH("x-oauth2-token-url");
+    const clientId = getH("x-oauth2-client-id");
+    const clientSecret = getH("x-oauth2-client-secret");
+    const scope = getH("x-oauth2-scope");
+    const accessToken = getH("x-oauth2-access-token");
+
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>Auth URL (for PKCE Browser Login)</label>
+        <input id="oaAuthUrl" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
+      </div>
+      <div class="field-group">
+        <label>Token URL</label>
+        <input id="oaTokenUrl" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
+      </div>
+      <div class="field-group">
+        <label>Client ID</label>
+        <input id="oaClientId" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
+      </div>
+      <div class="field-group">
+        <label>Client Secret (Client Credentials)</label>
+        <input id="oaClientSecret" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
+      </div>
+      <div class="field-group">
+        <label>Scope</label>
+        <input id="oaScope" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
+      </div>
+      <div class="field-group">
+        <label>Access Token (auto-filled or cached)</label>
+        <input id="oaAccessToken" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
+      </div>
+      <div class="modal-actions" style="justify-content:flex-start;margin-top:4px">
+        <button id="oaFetchBtn" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
+        <button id="oaPkceBtn" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
+      </div>`;
+
+    $<HTMLInputElement>("oaAuthUrl").oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("oaTokenUrl").oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("oaClientId").oninput = (e) => setHeader("X-OAuth2-Client-Id", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("oaClientSecret").oninput = (e) => setHeader("X-OAuth2-Client-Secret", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("oaScope").oninput = (e) => setHeader("X-OAuth2-Scope", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("oaAccessToken").oninput = (e) => setHeader("X-OAuth2-Access-Token", (e.target as HTMLInputElement).value);
+
+    $("oaFetchBtn").onclick = async () => {
+      if (!isTauri()) return showToast("Run desktop app to fetch OAuth2 token");
+      try {
+        const vars = resolveVarsMap();
+        const tok = await invoke<string>("oauth2_fetch_token", {
+          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
+          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
+          clientSecret: interpolateText($<HTMLInputElement>("oaClientSecret").value, vars),
+          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+        });
+        $<HTMLInputElement>("oaAccessToken").value = tok;
+        setHeader("X-OAuth2-Access-Token", tok);
+        showToast("OAuth2 token acquired");
+      } catch (e) {
+        showToast(String(e));
+      }
+    };
+
+    $("oaPkceBtn").onclick = async () => {
+      if (!isTauri()) return showToast("Run desktop app for PKCE browser login");
+      try {
+        const vars = resolveVarsMap();
+        const tok = await invoke<string>("oauth2_pkce_authorize", {
+          authUrl: interpolateText($<HTMLInputElement>("oaAuthUrl").value, vars),
+          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
+          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
+          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+        });
+        $<HTMLInputElement>("oaAccessToken").value = tok;
+        setHeader("X-OAuth2-Access-Token", tok);
+        showToast("PKCE authorization complete");
+      } catch (e) {
+        showToast(String(e));
+      }
+    };
+  } else if (mode === "digest") {
+    const user = getH("x-digest-username");
+    const pass = getH("x-digest-password");
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>Digest Username</label>
+        <input id="digUser" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
+      </div>
+      <div class="field-group">
+        <label>Digest Password</label>
+        <input id="digPass" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
+      </div>`;
+    $<HTMLInputElement>("digUser").oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("digPass").oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
+  } else if (mode === "awssigv4") {
+    const accessKey = getH("x-aws-access-key");
+    const secretKey = getH("x-aws-secret-key");
+    const region = getH("x-aws-region") || "us-east-1";
+    const service = getH("x-aws-service") || "execute-api";
+    const sessionToken = getH("x-aws-session-token");
+
+    authFields.innerHTML = `
+      <div class="field-group">
+        <label>Access Key ID</label>
+        <input id="awsKey" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
+      </div>
+      <div class="field-group">
+        <label>Secret Access Key</label>
+        <input id="awsSecret" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
+      </div>
+      <div class="field-group">
+        <label>AWS Region</label>
+        <input id="awsRegion" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
+      </div>
+      <div class="field-group">
+        <label>Service Name</label>
+        <input id="awsService" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
+      </div>
+      <div class="field-group">
+        <label>Session Token (optional)</label>
+        <input id="awsToken" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
+      </div>`;
+    $<HTMLInputElement>("awsKey").oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("awsSecret").oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("awsRegion").oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("awsService").oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>("awsToken").oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
+  } else {
+    authFields.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
+  }
+}
+
+function renderHeadersCount(req: ParsedRequest) {
+  $("headersCount").textContent = req.headers.length ? `(${req.headers.length})` : "";
+}
+
+function renderVisualBuilder() {
+  const req = getActiveReq();
+  reqNameInput.value = req.name;
+  activeCollectionLabel.textContent = activeNode?.display_name ?? "Scratch";
+
+  setMethodUI(req.method);
+  urlInput.value = req.url;
+
+  const [, params] = parseQueryFromUrl(req.url);
+  $("paramsCount").textContent = params.length ? `(${params.length})` : "";
+  renderKVTable("paramsTable", params, "param", "value", (next) => {
+    req.url = buildUrlWithQuery(req.url, next);
+    urlInput.value = req.url;
+    $("paramsCount").textContent = next.length ? `(${next.length})` : "";
+  });
+
+  renderAuthPanel(req);
+  renderHeadersCount(req);
+  renderKVTable("headersTable", req.headers, "Header", "Value", (next) => {
+    req.headers = next;
+    renderHeadersCount(req);
+  });
+
+  renderBodySection(req);
+
+  // Tests & Extract
+  const asserts = (req.asserts ?? []) as string[];
+  const extracts = (req.extracts ?? []) as [string, string][];
+  const totalRules = asserts.length + extracts.length;
+  $("testsCount").textContent = totalRules ? `(${totalRules})` : "";
+
+  const assertRows = asserts.map((r, i) => [`#${i + 1}`, r] as [string, string]);
+  renderKVTable("assertsTable", assertRows, "#", "status == 200", (next) => {
+    req.asserts = next.map(([, rule]) => rule).filter((r) => r.trim() !== "");
+    const cnt = (req.asserts?.length ?? 0) + (req.extracts?.length ?? 0);
+    $("testsCount").textContent = cnt ? `(${cnt})` : "";
+  });
+
+  renderKVTable("extractsTable", extracts, "varName", "json.token", (next) => {
+    req.extracts = next.filter(([k]) => k.trim() !== "");
+    const cnt = (req.asserts?.length ?? 0) + (req.extracts?.length ?? 0);
+    $("testsCount").textContent = cnt ? `(${cnt})` : "";
+  });
+
+  const varEntries = Object.entries(currentDoc.file_vars) as [string, string][];
+  $("varsCount").textContent = varEntries.length ? `(${varEntries.length})` : "";
+  renderKVTable("varsTable", varEntries, "variable", "value", (next) => {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of next) if (k.trim()) obj[k.trim()] = v;
+    currentDoc.file_vars = obj;
+    $("varsCount").textContent = Object.keys(obj).length ? `(${Object.keys(obj).length})` : "";
+    updateRequestPreview();
+  });
+  updateRequestPreview();
+}
+
+function avatarColor(name: string): string {
+  const palette = ["#2563eb", "#7c3aed", "#db2777", "#ea580c", "#16a34a", "#0891b2"];
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  return palette[Math.abs(hash) % palette.length];
+}
+
+function avatarHtml(name: string, email?: string | null): string {
+  const parts = name.trim().split(/\s+/);
+  const initials =
+    parts.length >= 2
+      ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+      : name.slice(0, 2).toUpperCase();
+  const bg = avatarColor(name);
+  let ghImg = "";
+  if (email && email.endsWith("@users.noreply.github.com")) {
+    const local = email.split("@")[0];
+    const ghUser = local.includes("+") ? local.split("+")[1] : local;
+    ghImg = `<img src="https://avatars.githubusercontent.com/${encodeURIComponent(ghUser)}?size=40" alt="" onerror="this.remove()" />`;
+  }
+  return `<span class="avatar" style="background:${bg}" title="${name}${email ? ` <${email}>` : ""}">${initials}${ghImg}</span>`;
+}
+
+function buildPreviewTree(): CollectionNode[] {
+  return Object.entries(previewDocs).map(([file_path, doc]) => ({
+    display_name: file_path.replace(/\.http\.tmp$/, "").replace(/\.http$/, ""),
+    file_path,
+    is_draft: file_path.endsWith(".http.tmp"),
+    requests: doc.requests.map((r, idx) => ({
+      index: idx,
+      name: r.name,
+      method: r.method,
+      url: r.url,
+      author: file_path.endsWith(".http.tmp")
+        ? "Local Draft"
+        : idx === 0
+          ? "TonyH"
+          : "Minh Nguyen",
+      author_email: idx === 0 ? "tony@example.com" : "minh@example.com",
+      updated_at: idx === 0 ? "2 hours ago" : "10 mins ago",
+    })),
+  }));
+}
+
+const collapsedCollections = new Set<string>();
+const collapsedVariants = new Set<string>();
+
+function getVariantBaseName(name: string): string {
+  const m = name.match(/^(.*?)\s*(?:\([^)]+\)|::\s*.+)$/);
+  return m ? m[1].trim() : name.trim();
+}
+
+async function addVariantToRequest(node: CollectionNode, reqIndex: number) {
+  const makeVariant = (orig: ParsedRequest, newIndex: number): ParsedRequest => {
+    const base = getVariantBaseName(orig.name);
+    return {
+      ...orig,
+      index: newIndex,
+      name: `${base} (Variant ${newIndex + 1})`,
+    };
+  };
+
+  if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: resolveFilePath(node.file_path),
+    });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const orig = doc.requests[reqIndex];
+    if (!orig) return;
+    doc.requests.push(makeVariant(orig, doc.requests.length));
+    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    await invoke("save_http_file", {
+      path: resolveFilePath(node.file_path),
+      content: updated,
+    });
+  } else {
+    const doc = previewDocs[node.file_path];
+    const orig = doc?.requests[reqIndex];
+    if (!orig) return;
+    doc.requests.push(makeVariant(orig, doc.requests.length));
+  }
+  await loadWorkspaceContents();
+  const refreshed = treeNodes.find((n) => n.file_path === node.file_path);
+  if (refreshed) await selectRequest(refreshed, refreshed.requests.length - 1);
+  showToast("Added request variant");
+}
+
+function renderSidebarTree() {
+  const filter = sidebarFilter.value.trim().toLowerCase();
+  collectionsTree.innerHTML = "";
+  draftsTree.innerHTML = "";
+
+  const collections = treeNodes.filter((n) => !n.is_draft);
+  const drafts = treeNodes.filter((n) => n.is_draft);
+
+  if (collections.length === 0) {
+    collectionsTree.innerHTML = `<div class="empty-hint">No collections yet</div>`;
+  }
+  if (drafts.length === 0) {
+    draftsTree.innerHTML = `<div class="empty-hint">No drafts</div>`;
+  }
+
+  for (const node of collections) {
+    const group = document.createElement("div");
+    const isCollapsed = collapsedCollections.has(node.file_path) && !filter;
+    group.className = "collection-group" + (isCollapsed ? " collapsed" : "");
+
+    // Drop target: drop any request (from another collection or draft) onto this collection
+    group.ondragover = (e) => {
+      e.preventDefault();
+      group.classList.add("drag-over");
+    };
+    group.ondragleave = () => group.classList.remove("drag-over");
+    group.ondrop = async (e) => {
+      e.preventDefault();
+      group.classList.remove("drag-over");
+      const raw = e.dataTransfer?.getData("application/json");
+      if (!raw) return;
+      const payload = JSON.parse(raw) as {
+        source_file: string;
+        request_index: number;
+        is_source_draft: boolean;
+      };
+      if (payload.source_file === node.file_path) return;
+      await handleMoveRequest(
+        payload.source_file,
+        payload.request_index,
+        node.file_path,
+        payload.is_source_draft
+      );
+    };
+
+    const header = document.createElement("div");
+    header.className = "collection-header";
+    const caret = isCollapsed ? "▸" : "▾";
+    header.innerHTML = `<span class="collection-title"><span class="col-caret">${caret}</span>📁 ${node.display_name}</span>`;
+    header.onclick = () => {
+      if (collapsedCollections.has(node.file_path)) {
+        collapsedCollections.delete(node.file_path);
+      } else {
+        collapsedCollections.add(node.file_path);
+      }
+      renderSidebarTree();
+    };
+    header.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const items: HTMLElement[] = [
+        makeCtxBtn("▶ Run Collection", () => runCollectionModal(node)),
+        makeCtxBtn("+ New Request", () => addRequestToCollection(node)),
+        makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
+        makeCtxSep(),
+        makeCtxBtn("Export Collection (.bid)", () =>
+          exportBidFiles([node.file_path], `${node.display_name}.bid`)
+        ),
+        makeCtxBtn("Import Collection (.bid)", () => runImportBidDialog()),
+        makeCtxSep(),
+        makeCtxBtn(
+          "Delete Collection",
+          async () => {
+            if (isTauri() && activeWorkspace) {
+              await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+            } else {
+              delete previewDocs[node.file_path];
+            }
+            await loadWorkspaceContents();
+            showToast(`Deleted ${node.display_name}`);
+          },
+          true
+        ),
+      ];
+      showContextMenu(e.clientX, e.clientY, items);
+    };
+
+    const addBtn = document.createElement("button");
+    addBtn.className = "icon-btn";
+    addBtn.textContent = "+";
+    addBtn.title = "Add request to collection";
+    addBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await addRequestToCollection(node);
+    };
+    header.appendChild(addBtn);
+    group.appendChild(header);
+
+    const items = document.createElement("div");
+    items.className = "collection-items";
+    const visibleReqs = node.requests.filter(
+      (req) =>
+        !filter ||
+        req.name.toLowerCase().includes(filter) ||
+        node.display_name.toLowerCase().includes(filter)
+    );
+
+    // Group requests with identical base name (e.g. "Create User (Default)", "Create User (Admin)")
+    const buckets = new Map<string, CollectionRequestItem[]>();
+    for (const r of visibleReqs) {
+      const base = getVariantBaseName(r.name);
+      const list = buckets.get(base) ?? [];
+      list.push(r);
+      buckets.set(base, list);
+    }
+
+    for (const [baseName, groupReqs] of buckets.entries()) {
+      if (groupReqs.length === 1) {
+        items.appendChild(createRequestRow(node, groupReqs[0]));
+      } else {
+        const vKey = `${node.file_path}::${baseName}`;
+        const vCollapsed = collapsedVariants.has(vKey) && !filter;
+        const vGroup = document.createElement("div");
+        vGroup.className = "variant-group" + (vCollapsed ? " collapsed" : "");
+
+        const vHeader = document.createElement("div");
+        vHeader.className = "variant-header";
+        vHeader.innerHTML = `
+          <span class="req-item-left">
+            <span class="col-caret">${vCollapsed ? "▸" : "▾"}</span>
+            <span class="method-tag method-${groupReqs[0].method}">${groupReqs[0].method}</span>
+            <span class="req-item-name">${baseName}</span>
+          </span>
+          <span class="variant-count-badge">${groupReqs.length}</span>
+        `;
+        vHeader.onclick = () => {
+          if (collapsedVariants.has(vKey)) collapsedVariants.delete(vKey);
+          else collapsedVariants.add(vKey);
+          renderSidebarTree();
+        };
+        vGroup.appendChild(vHeader);
+
+        const vChildren = document.createElement("div");
+        vChildren.className = "variant-children";
+        for (const req of groupReqs) {
+          vChildren.appendChild(createRequestRow(node, req));
+        }
+        vGroup.appendChild(vChildren);
+        items.appendChild(vGroup);
+      }
+    }
+    group.appendChild(items);
+    collectionsTree.appendChild(group);
+  }
+
+  for (const node of drafts) {
+    for (const req of node.requests) {
+      if (filter && !req.name.toLowerCase().includes(filter)) continue;
+      draftsTree.appendChild(createRequestRow(node, req));
+    }
+  }
+}
+
+function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTMLElement {
+  const row = document.createElement("div");
+  const isActive = activeNode?.file_path === node.file_path && activeRequestIndex === req.index;
+  row.className = "req-item" + (isActive ? " active" : "");
+  row.draggable = true;
+
+  row.ondragstart = (e) => {
+    e.dataTransfer?.setData(
+      "application/json",
+      JSON.stringify({
+        source_file: node.file_path,
+        request_index: req.index,
+        is_source_draft: node.is_draft,
+      })
+    );
+  };
+
+  row.onclick = () => selectRequest(node, req.index);
+  row.oncontextmenu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const targetCols = treeNodes.filter((n) => !n.is_draft && n.file_path !== node.file_path);
+    const items: HTMLElement[] = [
+      makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
+      makeCtxBtn("+ Add Variant", () => addVariantToRequest(node, req.index)),
+      makeCtxBtn("Duplicate", () => duplicateRequestInNode(node, req.index)),
+    ];
+    if (targetCols.length > 0) {
+      items.push(makeCtxSep());
+      const lbl = document.createElement("div");
+      lbl.className = "ctx-label";
+      lbl.textContent = "Move to Collection";
+      items.push(lbl);
+      for (const tgt of targetCols) {
+        items.push(
+          makeCtxBtn(`→ ${tgt.display_name}`, () =>
+            handleMoveRequest(node.file_path, req.index, tgt.file_path, node.is_draft)
+          )
+        );
+      }
+    }
+    items.push(makeCtxSep());
+    items.push(
+      makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true)
+    );
+    showContextMenu(e.clientX, e.clientY, items);
+  };
+
+  const left = document.createElement("div");
+  left.className = "req-item-left";
+  left.innerHTML = `<span class="method-tag method-${req.method}">${req.method}</span><span class="req-item-name">${req.name}</span>`;
+  row.appendChild(left);
+
+  if (req.author && !node.is_draft) {
+    const authWrap = document.createElement("span");
+    authWrap.className = "req-author-wrap";
+    authWrap.innerHTML = `${avatarHtml(req.author, req.author_email)}<span class="req-author">${req.author}</span>`;
+    row.appendChild(authWrap);
+  }
+
+  if (node.is_draft) {
+    const del = document.createElement("button");
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.title = "Delete draft";
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      if (isTauri() && activeWorkspace) {
+        await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+      } else {
+        delete previewDocs[node.file_path];
+      }
+      await loadWorkspaceContents();
+    };
+    row.appendChild(del);
+  }
+
+  return row;
+}
+
+async function handleMoveRequest(
+  sourceFile: string,
+  requestIndex: number,
+  targetFile: string,
+  isSourceDraft: boolean
+) {
+  if (isTauri() && activeWorkspace) {
+    await invoke("move_request", {
+      workspacePath: activeWorkspace,
+      sourceFile,
+      requestIndex,
+      targetFile,
+      isSourceDraft,
+    });
+  } else {
+    const src = previewDocs[sourceFile];
+    const tgt = previewDocs[targetFile];
+    if (!src || !tgt) return;
+    const [moved] = src.requests.splice(requestIndex, 1);
+    tgt.requests.push(moved);
+    if (isSourceDraft && src.requests.length === 0) {
+      delete previewDocs[sourceFile];
+    }
+  }
+  await loadWorkspaceContents();
+  const targetNode = treeNodes.find((n) => n.file_path === targetFile);
+  if (targetNode) {
+    await selectRequest(targetNode, targetNode.requests.length - 1);
+  }
+  showToast(`Moved request to ${targetFile.replace(/\.http$/, "")}`);
+}
+
+async function addRequestToCollection(node: CollectionNode) {
+  if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    doc.requests.push({
+      index: doc.requests.length,
+      name: `Request ${doc.requests.length + 1}`,
+      method: "GET",
+      url: "https://httpbin.org/get",
+      protocol: "Http",
+      headers: [],
+      body: null,
+      start_line: 0,
+    });
+    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    await invoke("save_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+      content: updated,
+    });
+  } else {
+    const doc = previewDocs[node.file_path];
+    doc.requests.push({
+      index: doc.requests.length,
+      name: `Request ${doc.requests.length + 1}`,
+      method: "GET",
+      url: "https://httpbin.org/get",
+      protocol: "Http",
+      headers: [],
+      body: null,
+      start_line: 0,
+    });
+  }
+  await loadWorkspaceContents();
+  const refreshed = treeNodes.find((n) => n.file_path === node.file_path);
+  if (refreshed) await selectRequest(refreshed, refreshed.requests.length - 1);
+}
+
+async function selectRequest(node: CollectionNode, reqIndex: number) {
+  activeNode = node;
+  activeRequestIndex = reqIndex;
+
+  if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: resolveFilePath(node.file_path),
+    });
+    currentDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+  } else {
+    currentDoc = previewDocs[node.file_path];
+  }
+
+  activeFileBadge.classList.toggle("hidden", !node.is_draft);
+  if (node.is_draft) {
+    activeFileBadge.textContent = "DRAFT";
+    activeFileBadge.className = "badge badge-draft";
+  }
+
+  const reqMeta = node.requests[reqIndex];
+  if (reqMeta?.author) {
+    const timePart = reqMeta.updated_at ? ` · ${reqMeta.updated_at}` : "";
+    reqAuthorBadge.innerHTML = `${avatarHtml(reqMeta.author, reqMeta.author_email)}<span>${reqMeta.author}${timePart}</span>`;
+    reqAuthorBadge.classList.remove("hidden");
+  } else {
+    reqAuthorBadge.classList.add("hidden");
+  }
+
+  renderVisualBuilder();
+  renderSidebarTree();
+}
+
+function renderWorkspaceDropdown() {
+  workspaceMenu.innerHTML = "";
+  if (workspaces.length === 0) {
+    workspaceTriggerLabel.textContent = "No Workspace";
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.textContent = "Click + to add a workspace";
+    workspaceMenu.appendChild(empty);
+    return;
+  }
+
+  const current = workspaces.find((w) => w.path === activeWorkspace) ?? workspaces[0];
+  workspaceTriggerLabel.textContent = current.name;
+
+  for (const ws of workspaces) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "ctx-item";
+    item.innerHTML = `<span>${ws.name}</span>${ws.path === activeWorkspace ? '<span style="color:var(--accent)">✓</span>' : ""}`;
+    item.onclick = async (e) => {
+      e.stopPropagation();
+      workspaceMenu.classList.add("hidden");
+      workspaceTrigger.setAttribute("aria-expanded", "false");
+      activeWorkspace = ws.path;
+      activeNode = null;
+      renderWorkspaceDropdown();
+      await loadWorkspaceContents();
+    };
+    workspaceMenu.appendChild(item);
+  }
+}
+
+async function openAddWorkspace() {
+  if (!isTauri()) return showToast("Run `npm run tauri dev` to open a local folder");
+  try {
+    const picked = await invoke<string | null>("pick_folder");
+    if (!picked) return;
+    await invoke("add_workspace", { path: picked });
+    activeWorkspace = picked;
+    await refreshWorkspaces();
+  } catch (err) {
+    showToast(`Workspace error: ${String(err)}`);
+  }
+}
+
+async function refreshWorkspaces() {
+  if (!isTauri()) {
+    renderWorkspaceDropdown();
+    renderGitBadge();
+    envSelect.innerHTML = `<option value="">No Env</option>`;
+    for (const n of Object.keys(loadedEnvs).sort()) {
+      const opt = document.createElement("option");
+      opt.value = n;
+      opt.textContent = n;
+      envSelect.appendChild(opt);
+    }
+    if (loadedEnvs["dev"]) envSelect.value = "dev";
+    treeNodes = buildPreviewTree();
+    if (treeNodes.length > 0) await selectRequest(treeNodes[0], 0);
+    return;
+  }
+
+  appSettings = await invoke<AppSettings>("get_settings");
+  applyTheme(appSettings.theme);
+  workspaces = await invoke<SavedWorkspace[]>("get_workspaces");
+
+  if (workspaces.length === 0) {
+    activeWorkspace = null;
+    renderWorkspaceDropdown();
+    return;
+  }
+  if (!activeWorkspace || !workspaces.some((w) => w.path === activeWorkspace)) {
+    activeWorkspace = workspaces[0].path;
+  }
+  renderWorkspaceDropdown();
+  await loadWorkspaceContents();
+}
+
+function isActiveWorkspaceLocalOnly(): boolean {
+  const ws = workspaces.find((w) => w.path === activeWorkspace);
+  return Boolean(ws?.local_only);
+}
+
+function renderGitBadge() {
+  const localOnly = isActiveWorkspaceLocalOnly();
+  const gitBtn = $("gitBtn");
+  const textEl = $("gitPillText");
+  const statsEl = $("gitPillStats");
+  const tipEl = $("gitHoverTooltip");
+
+  if (localOnly) {
+    gitBtn.classList.add("hidden");
+    tipEl.classList.add("hidden");
+    return;
+  }
+  gitBtn.classList.remove("hidden");
+
+  if (!currentGitInfo.is_git_repo) {
+    textEl.textContent = "Git (init)";
+    statsEl.innerHTML = "";
+    tipEl.innerHTML = "";
+    return;
+  }
+
+  const branchSpan = currentGitInfo.branch
+    ? `<span class="git-trunc-fade">${currentGitInfo.branch}</span>`
+    : "";
+  const userSpan = currentGitInfo.user_name
+    ? `<span class="git-author-part"><span style="opacity:0.55"> · </span><span class="git-trunc-fade">${currentGitInfo.user_name}</span></span>`
+    : "";
+  if (branchSpan && userSpan) {
+    textEl.innerHTML = `${branchSpan}${userSpan}`;
+  } else {
+    textEl.innerHTML = branchSpan || userSpan || "git";
+  }
+
+  const up = currentGitInfo.ahead ?? 0;
+  const down = currentGitInfo.behind ?? 0;
+  const chg = currentGitInfo.changed_count ?? 0;
+
+  const statHtml: string[] = [];
+  statHtml.push(`<span class="${up > 0 ? "git-stat-up" : "git-stat-clean"}" title="Commits to push">↑${up}</span>`);
+  statHtml.push(`<span class="${down > 0 ? "git-stat-down" : "git-stat-clean"}" title="Commits to pull">↓${down}</span>`);
+  if (chg > 0) {
+    statHtml.push(`<span class="git-stat-chg" title="Changed files">●${chg}</span>`);
+  }
+  statsEl.innerHTML = statHtml.join("");
+
+  tipEl.innerHTML = `
+    <div class="git-tip-row"><span class="git-tip-k">Branch</span><span class="git-tip-v">${currentGitInfo.branch || "-"}</span></div>
+    <div class="git-tip-row"><span class="git-tip-k">Author</span><span class="git-tip-v">${currentGitInfo.user_name || "-"}${currentGitInfo.user_email ? ` &lt;${currentGitInfo.user_email}&gt;` : ""}</span></div>
+    <div class="git-tip-row"><span class="git-tip-k">Status</span><span class="git-tip-v">↑${up} push · ↓${down} pull · ●${chg} changed</span></div>
+  `;
+}
+
+$("gitBtn").addEventListener("mouseenter", () => {
+  if (currentGitInfo.is_git_repo && !isActiveWorkspaceLocalOnly()) {
+    $("gitHoverTooltip").classList.remove("hidden");
+  }
+});
+$("gitBtn").addEventListener("mouseleave", () => {
+  $("gitHoverTooltip").classList.add("hidden");
+});
+
+async function loadWorkspaceContents() {
+  if (!isTauri()) {
+    renderGitBadge();
+    treeNodes = buildPreviewTree();
+    renderSidebarTree();
+    return;
+  }
+  if (!activeWorkspace) return;
+  currentGitInfo = await invoke<GitRepoInfo>("get_git_info", {
+    repoPath: activeWorkspace,
+  });
+  renderGitBadge();
+  treeNodes = await invoke<CollectionNode[]>("get_workspace_tree", {
+    path: activeWorkspace,
+  });
+  const envs = await invoke<{ names: string[]; merged: Record<string, Record<string, unknown>> }>(
+    "get_environments",
+    {
+      workspacePath: activeWorkspace,
+    }
+  );
+  loadedEnvs = envs.merged || {};
+
+  const prevEnv = envSelect.value;
+  envSelect.innerHTML = `<option value="">No Env</option>`;
+  for (const name of envs.names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    envSelect.appendChild(opt);
+  }
+  if (envs.names.includes(prevEnv)) envSelect.value = prevEnv;
+  else if (envs.names.length > 0 && !prevEnv) envSelect.value = envs.names[0];
+  renderSidebarTree();
+}
+
+async function saveCurrentCollection() {
+  if (!isTauri()) {
+    renderSidebarTree();
+    return showToast("Saved (preview)");
+  }
+  if (!activeWorkspace || !activeNode) return showToast("Select a collection or draft first");
+
+  const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
+  await invoke("save_http_file", {
+    path: resolveFilePath(activeNode.file_path),
+    content,
+  });
+  await loadWorkspaceContents();
+  showToast("Saved");
+}
+
+async function sendActiveRequest() {
+  const req = getActiveReq();
+  respStatus.textContent = "Sending...";
+  respStatus.className = "status-pill";
+  respTime.textContent = "";
+  respSize.textContent = "";
+
+  if (!isTauri()) {
+    respStatus.textContent = "200 Preview";
+    respStatus.classList.add("status-ok");
+    respTime.textContent = "12 ms";
+    responseBody.textContent = JSON.stringify(
+      {
+        preview: true,
+        method: req.method,
+        url: req.url,
+        headers: Object.fromEntries(req.headers),
+        body: req.body,
+      },
+      null,
+      2
+    );
+    return;
+  }
+
+  try {
+    const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
+    const res = await invoke<ExecutionResult>("execute_http_request", {
+      workspacePath: activeWorkspace,
+      activeEnv: envSelect.value || null,
+      content,
+      requestIndex: activeRequestIndex,
+    });
+    respStatus.textContent = `${res.status} ${res.status_text}`;
+    respStatus.classList.add(res.status >= 200 && res.status < 400 ? "status-ok" : "status-err");
+    respTime.textContent = `${res.elapsed_ms} ms`;
+    respSize.textContent = `${res.size_bytes} B`;
+    responseBody.textContent = res.body;
+    responseHeaders.innerHTML = res.headers
+      .map(([k, v]) => `<div class="header-row"><span class="header-key">${k}</span><span>${v}</span></div>`)
+      .join("");
+
+    const assertions = res.assertions ?? [];
+    const extracted = res.extracted_vars ?? {};
+    const passCount = assertions.filter((a) => a.passed).length;
+    $("respTestsBadge").textContent = assertions.length ? `${passCount}/${assertions.length}` : "";
+    const assertHtml = assertions.length
+      ? assertions
+          .map(
+            (a) =>
+              `<div class="assert-row"><span class="${a.passed ? "assert-pass" : "assert-fail"}">${a.passed ? "PASS" : "FAIL"} · ${a.rule}</span><span class="meta-text">${a.detail}</span></div>`
+          )
+          .join("")
+      : `<div class="empty-hint">No assertions configured for this request.</div>`;
+    const extEntries = Object.entries(extracted);
+    const extHtml = extEntries.length
+      ? `<div class="kv-header" style="margin-top:10px"><span>Extracted Variables</span></div>` +
+        extEntries
+          .map(
+            ([k, v]) =>
+              `<div class="header-row"><span class="header-key">{{${k}}}</span><span>${v}</span></div>`
+          )
+          .join("")
+      : "";
+    $("responseTests").innerHTML = assertHtml + extHtml;
+  } catch (err) {
+    respStatus.textContent = "Error";
+    respStatus.classList.add("status-err");
+    responseBody.textContent = String(err);
+  }
+}
+
+// Visual Builder bindings
+reqNameInput.oninput = () => {
+  getActiveReq().name = reqNameInput.value;
+  if (activeNode) {
+    const item = activeNode.requests[activeRequestIndex];
+    if (item) item.name = reqNameInput.value;
+    renderSidebarTree();
+  }
+};
+methodTrigger.onclick = (e) => {
+  e.stopPropagation();
+  const isOpen = !methodMenu.classList.contains("hidden");
+  methodMenu.classList.toggle("hidden", isOpen);
+  methodTrigger.setAttribute("aria-expanded", String(!isOpen));
+};
+
+document.querySelectorAll(".method-option").forEach((opt) => {
+  opt.addEventListener("click", () => {
+    const m = opt.getAttribute("data-method")!;
+    const req = getActiveReq();
+    req.method = m;
+    setMethodUI(m);
+    methodMenu.classList.add("hidden");
+    methodTrigger.setAttribute("aria-expanded", "false");
+    if (activeNode) {
+      const item = activeNode.requests[activeRequestIndex];
+      if (item) item.method = m;
+      renderSidebarTree();
+    }
+  });
+});
+
+window.addEventListener("click", () => {
+  methodMenu.classList.add("hidden");
+  workspaceMenu.classList.add("hidden");
+  $("importSplitMenu").classList.add("hidden");
+  $("moreToolsMenu").classList.add("hidden");
+  methodTrigger.setAttribute("aria-expanded", "false");
+  workspaceTrigger.setAttribute("aria-expanded", "false");
+  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  hideContextMenu();
+  hideVarAutocomplete();
+});
+
+$("copyRawBtn").onclick = async () => {
+  await navigator.clipboard.writeText($("rawModalContent").textContent || "");
+  showToast("Copied .http");
+};
+urlInput.oninput = () => {
+  const req = getActiveReq();
+  req.url = urlInput.value;
+  const [, params] = parseQueryFromUrl(req.url);
+  $("paramsCount").textContent = params.length ? `(${params.length})` : "";
+  renderKVTable("paramsTable", params, "param", "value", (next) => {
+    req.url = buildUrlWithQuery(req.url, next);
+    urlInput.value = req.url;
+    updateRequestPreview();
+  });
+  updateRequestPreview();
+};
+
+const showUrlTooltip = (e?: MouseEvent) => {
+  if (urlInput.value.includes("{{")) {
+    updateRequestPreview();
+    urlPreviewTooltip.classList.remove("hidden");
+    if (e) {
+      const wrapRect = urlInput.getBoundingClientRect();
+      const tipW = urlPreviewTooltip.offsetWidth || 220;
+      const relX = Math.max(0, Math.min(e.clientX - wrapRect.left - 12, wrapRect.width - tipW));
+      urlPreviewTooltip.style.left = `${relX}px`;
+    } else {
+      urlPreviewTooltip.style.left = "0px";
+    }
+  }
+};
+const hideUrlTooltip = () => urlPreviewTooltip.classList.add("hidden");
+urlInput.addEventListener("mouseenter", (e) => showUrlTooltip(e));
+urlInput.addEventListener("mousemove", (e) => {
+  if (!urlPreviewTooltip.classList.contains("hidden")) showUrlTooltip(e);
+});
+urlInput.addEventListener("mouseleave", hideUrlTooltip);
+urlInput.addEventListener("focus", () => showUrlTooltip());
+urlInput.addEventListener("blur", hideUrlTooltip);
+envSelect.onchange = () => {
+  updateRequestPreview();
+  if (acTarget) renderVarAutocomplete(acTarget);
+};
+
+authTypeSelect.onchange = () => {
+  const req = getActiveReq();
+  req.headers = req.headers.filter(([k]) => {
+    const lk = k.toLowerCase();
+    return (
+      lk !== "authorization" &&
+      lk !== "x-api-key" &&
+      !lk.startsWith("x-auth-") &&
+      !lk.startsWith("x-oauth2-") &&
+      !lk.startsWith("x-digest-") &&
+      !lk.startsWith("x-aws-")
+    );
+  });
+  const mode = authTypeSelect.value;
+  if (mode === "bearer") req.headers.push(["Authorization", "Bearer "]);
+  else if (mode === "basic") req.headers.push(["Authorization", "Basic Og=="]);
+  else if (mode === "apikey") req.headers.push(["X-API-Key", ""]);
+  else if (mode === "oauth2") req.headers.push(["X-Auth-Type", "OAuth2"]);
+  else if (mode === "digest") req.headers.push(["X-Auth-Type", "Digest"]);
+  else if (mode === "awssigv4") {
+    req.headers.push(["X-Auth-Type", "AWS-SigV4"]);
+    req.headers.push(["X-Aws-Region", "us-east-1"]);
+    req.headers.push(["X-Aws-Service", "execute-api"]);
+  }
+  renderAuthPanel(req);
+  renderHeadersCount(req);
+  updateRequestPreview();
+};
+
+const textBodyCache = new WeakMap<ParsedRequest, string | null>();
+const formDataCache = new WeakMap<ParsedRequest, FormFieldRow[]>();
+const urlencodedCache = new WeakMap<ParsedRequest, FormFieldRow[]>();
+
+bodyTypeSelect.onchange = () => {
+  const req = getActiveReq();
+  const t = bodyTypeSelect.value;
+  const prevForm = parseBodyToFormFields(req);
+
+  // Save previous body into its type-specific cache before switching
+  if (prevForm.mode === "form-data") {
+    formDataCache.set(req, prevForm.fields);
+    req.body = null;
+  } else if (prevForm.mode === "urlencoded") {
+    urlencodedCache.set(req, prevForm.fields);
+    req.body = null;
+  } else {
+    textBodyCache.set(req, req.body);
+  }
+
+  req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "x-request-type");
+  if (t === "none") {
+    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "content-type");
+    req.body = null;
+    bodyEditor.value = "";
+  } else if (t === "form-data") {
+    const restored = formDataCache.get(req) ?? [{ key: "", kind: "text", value: "" }];
+    serializeFormFieldsToReq(req, "form-data", restored);
+  } else if (t === "urlencoded") {
+    const restored = urlencodedCache.get(req) ?? [{ key: "", kind: "text", value: "" }];
+    serializeFormFieldsToReq(req, "urlencoded", restored);
+  } else if (t === "graphql") {
+    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "content-type");
+    req.headers.push(["X-Request-Type", "GraphQL"]);
+    req.body = textBodyCache.get(req) ?? null;
+  } else if (t === "json") {
+    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "content-type");
+    req.headers.push(["Content-Type", "application/json"]);
+    req.body = textBodyCache.get(req) ?? null;
+  } else {
+    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== "content-type");
+    req.body = textBodyCache.get(req) ?? null;
+  }
+  renderHeadersCount(req);
+  renderKVTable("headersTable", req.headers, "Header", "Value", (next) => {
+    req.headers = next;
+    renderHeadersCount(req);
+  });
+  renderBodySection(req);
+  updateRequestPreview();
+};
+
+$("addFormFieldBtn").onclick = () => {
+  const req = getActiveReq();
+  const parsed = parseBodyToFormFields(req);
+  if (!parsed.mode) return;
+  parsed.fields.push({ key: "", kind: "text", value: "" });
+  serializeFormFieldsToReq(req, parsed.mode, parsed.fields);
+  renderFormBodyTable(req, parsed.mode, parsed.fields);
+  updateRequestPreview();
+};
+
+bodyEditor.oninput = () => {
+  getActiveReq().body = bodyEditor.value || null;
+};
+
+$("formatBodyBtn").onclick = () => {
+  try {
+    const parsed = JSON.parse(bodyEditor.value);
+    bodyEditor.value = JSON.stringify(parsed, null, 2);
+    getActiveReq().body = bodyEditor.value;
+  } catch {
+    showToast("Body is not valid JSON");
+  }
+};
+
+$("addParamBtn").onclick = () => {
+  const req = getActiveReq();
+  const [, params] = parseQueryFromUrl(req.url);
+  params.push(["key", "value"]);
+  req.url = buildUrlWithQuery(req.url, params);
+  renderVisualBuilder();
+};
+
+$("addHeaderBtn").onclick = () => {
+  getActiveReq().headers.push(["", ""]);
+  renderVisualBuilder();
+};
+
+$("addAssertBtn").onclick = () => {
+  const req = getActiveReq();
+  if (!req.asserts) req.asserts = [];
+  req.asserts.push("status == 200");
+  renderVisualBuilder();
+};
+
+$("addExtractBtn").onclick = () => {
+  const req = getActiveReq();
+  if (!req.extracts) req.extracts = [];
+  req.extracts.push(["token", "json.access_token"]);
+  renderVisualBuilder();
+};
+
+$("addVarBtn").onclick = () => {
+  currentDoc.file_vars[`var${Object.keys(currentDoc.file_vars).length + 1}`] = "";
+  renderVisualBuilder();
+};
+
+// Builder sub-tabs
+document.querySelectorAll(".btab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.getAttribute("data-btab")!;
+    document.querySelectorAll(".btab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".bpanel").forEach((p) => p.classList.add("hidden"));
+    btn.classList.add("active");
+    $(`panel-${target}`).classList.remove("hidden");
+  });
+});
+
+// Workspace, Collections, Drafts, Save, Send
+$("addWorkspaceBtn").onclick = () => openAddWorkspace();
+workspaceTrigger.onclick = (e) => {
+  e.stopPropagation();
+  const isOpen = !workspaceMenu.classList.contains("hidden");
+  workspaceMenu.classList.toggle("hidden", isOpen);
+  workspaceTrigger.setAttribute("aria-expanded", String(!isOpen));
+};
+sidebarFilter.oninput = renderSidebarTree;
+
+$("newCollectionBtn").onclick = async () => {
+  const name = prompt("New collection name (e.g. orders or auth/tokens):");
+  if (!name) return;
+  const rel = name.endsWith(".http") ? name : `${name}.http`;
+  if (isTauri() && activeWorkspace) {
+    await invoke("save_http_file", {
+      path: `${activeWorkspace}/${rel}`,
+      content: "### New Request\nGET https://httpbin.org/get\n",
+    });
+  } else {
+    previewDocs[rel] = {
+      file_vars: {},
+      requests: [
+        {
+          index: 0,
+          name: "New Request",
+          method: "GET",
+          url: "https://httpbin.org/get",
+          protocol: "Http",
+          headers: [],
+          body: null,
+          start_line: 0,
+        },
+      ],
+    };
+  }
+  await loadWorkspaceContents();
+  const created = treeNodes.find((n) => n.file_path === rel);
+  if (created) await selectRequest(created, 0);
+};
+
+$("newDraftBtn").onclick = async () => {
+  const id = `draft-${Math.floor(Date.now() / 1000)}`;
+  if (isTauri() && activeWorkspace) {
+    const full = await invoke<string>("save_draft", {
+      workspacePath: activeWorkspace,
+      name: id,
+      content: "### Draft Request\nGET https://httpbin.org/get\n",
+    });
+    await loadWorkspaceContents();
+    const rel = full.replace(`${activeWorkspace}/`, "");
+    const node = treeNodes.find((n) => n.file_path === rel);
+    if (node) await selectRequest(node, 0);
+  } else {
+    const rel = `${id}.http.tmp`;
+    previewDocs[rel] = {
+      file_vars: {},
+      requests: [
+        {
+          index: 0,
+          name: "Draft Request",
+          method: "GET",
+          url: "https://httpbin.org/get",
+          protocol: "Http",
+          headers: [],
+          body: null,
+          start_line: 0,
+        },
+      ],
+    };
+    await loadWorkspaceContents();
+    const node = treeNodes.find((n) => n.file_path === rel);
+    if (node) await selectRequest(node, 0);
+  }
+};
+
+$("saveFileBtn").onclick = saveCurrentCollection;
+$("sendBtn").onclick = sendActiveRequest;
+$("copyRespBtn").onclick = async () => {
+  await navigator.clipboard.writeText(responseBody.textContent || "");
+  showToast("Copied response");
+};
+
+function closeAllOverlays() {
+  document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
+  methodMenu.classList.add("hidden");
+  workspaceMenu.classList.add("hidden");
+  $("importSplitMenu").classList.add("hidden");
+  $("moreToolsMenu").classList.add("hidden");
+  methodTrigger.setAttribute("aria-expanded", "false");
+  workspaceTrigger.setAttribute("aria-expanded", "false");
+  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  hideContextMenu();
+  hideVarAutocomplete();
+}
+
+$("moreToolsBtn").onclick = (e) => {
+  e.stopPropagation();
+  $("moreToolsMenu").classList.toggle("hidden");
+};
+$("moreDocsBtn").onclick = () => {
+  $("moreToolsMenu").classList.add("hidden");
+  $("openDocsBtn").click();
+};
+$("moreMockBtn").onclick = () => {
+  $("moreToolsMenu").classList.add("hidden");
+  $("mockBtn").click();
+};
+
+// Left Split Button (Import cURL | OpenAPI / .bid)
+$("importSplitTrigger").onclick = (e) => {
+  e.stopPropagation();
+  const menu = $("importSplitMenu");
+  const isOpen = !menu.classList.contains("hidden");
+  menu.classList.toggle("hidden", isOpen);
+  $("importSplitTrigger").setAttribute("aria-expanded", String(!isOpen));
+};
+
+async function exportBidFiles(relFiles: string[], defaultName: string) {
+  if (!isTauri() || !activeWorkspace) return showToast("Open a workspace in desktop app to export .bid");
+  const out = await invoke<string | null>("pick_save_file", { defaultName });
+  if (!out) return;
+  const finalOut = out.endsWith(".bid") ? out : `${out}.bid`;
+  const count = await invoke<number>("export_bid_bundle", {
+    workspacePath: activeWorkspace,
+    relFiles,
+    outputPath: finalOut,
+  });
+  showToast(`Exported ${count} file(s) to .bid`);
+}
+
+async function runImportBidDialog() {
+  $("importSplitMenu").classList.add("hidden");
+  if (!isTauri() || !activeWorkspace) return showToast("Open a workspace in desktop app to import .bid");
+  const picked = await invoke<string | null>("pick_file");
+  if (!picked) return;
+  const imported = await invoke<string[]>("import_bid_bundle", {
+    workspacePath: activeWorkspace,
+    bidPath: picked,
+  });
+  await loadWorkspaceContents();
+  showToast(`Imported ${imported.length} file(s) from .bid`);
+}
+
+$("importBidBtn").onclick = runImportBidDialog;
+
+$("openOpenApiBtn").onclick = () => {
+  $("importSplitMenu").classList.add("hidden");
+  $("openapiModal").classList.remove("hidden");
+};
+
+$("browseOpenApiBtn").onclick = async () => {
+  if (!isTauri()) return showToast("Paste OpenAPI JSON/YAML directly or run desktop app");
+  const picked = await invoke<string | null>("pick_file");
+  if (!picked) return;
+  $<HTMLTextAreaElement>("openapiInput").value = await invoke<string>("read_http_file", {
+    path: picked,
+  });
+};
+
+$("runImportOpenApiBtn").onclick = async () => {
+  const raw = $<HTMLTextAreaElement>("openapiInput").value.trim();
+  if (!raw) return showToast("Paste an OpenAPI JSON/YAML spec first");
+  if (!isTauri() || !activeWorkspace) {
+    return showToast("Open a workspace in desktop app to import OpenAPI");
+  }
+  try {
+    const created = await invoke<string[]>("import_openapi", {
+      workspacePath: activeWorkspace,
+      rawSpec: raw,
+    });
+    $("openapiModal").classList.add("hidden");
+    await loadWorkspaceContents();
+    showToast(`Imported ${created.length} collection(s)`);
+  } catch (e) {
+    showToast(String(e));
+  }
+};
+
+$("openDocsBtn").onclick = async () => {
+  if (isTauri() && activeWorkspace) {
+    try {
+      const md = await invoke<string>("generate_docs", { workspacePath: activeWorkspace });
+      $("docsContent").textContent = md;
+    } catch (e) {
+      $("docsContent").textContent = String(e);
+    }
+  } else {
+    const lines = ["# API Documentation\n\n_Generated by BidHero_\n"];
+    for (const node of treeNodes.filter((n) => !n.is_draft)) {
+      lines.push(`## Collection: \`${node.display_name}\`\n`);
+      for (const r of node.requests) {
+        lines.push(`### \`${r.method}\` ${r.name}\n- **URL**: \`${r.url}\`\n`);
+      }
+    }
+    $("docsContent").textContent = lines.join("\n");
+  }
+  $("docsModal").classList.remove("hidden");
+};
+
+$("copyDocsBtn").onclick = async () => {
+  await navigator.clipboard.writeText($("docsContent").textContent || "");
+  showToast("Copied Markdown docs");
+};
+
+$("saveDocsBtn").onclick = async () => {
+  if (!isTauri() || !activeWorkspace) return showToast("Copy Markdown or run desktop app to save file");
+  await invoke("save_http_file", {
+    path: `${activeWorkspace}/API-DOCS.md`,
+    content: $("docsContent").textContent || "",
+  });
+  showToast("Saved API-DOCS.md to workspace");
+};
+
+$("shortcutsBtn").onclick = () => $("shortcutsModal").classList.remove("hidden");
+
+window.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  const key = e.key.toLowerCase();
+
+  if (e.key === "Escape") {
+    closeAllOverlays();
+    return;
+  }
+
+  if (mod && e.key === "Enter") {
+    e.preventDefault();
+    sendActiveRequest();
+  } else if (mod && key === "s") {
+    e.preventDefault();
+    saveCurrentCollection();
+  } else if (mod && key === "n") {
+    e.preventDefault();
+    $("newDraftBtn").click();
+  } else if (mod && key === "i") {
+    e.preventDefault();
+    $("importCurlBtn").click();
+    setTimeout(() => $<HTMLTextAreaElement>("curlInput").focus(), 0);
+  } else if (mod && key === "l") {
+    e.preventDefault();
+    urlInput.focus();
+    urlInput.select();
+  } else if (mod && (key === "k" || key === "f")) {
+    e.preventDefault();
+    sidebarFilter.focus();
+    sidebarFilter.select();
+  } else if (mod && key === "g") {
+    e.preventDefault();
+    $("gitBtn").click();
+  } else if (mod && key === "e") {
+    e.preventDefault();
+    $("editEnvBtn").click();
+  } else if (mod && e.key === ",") {
+    e.preventDefault();
+    openSettingsModal();
+  } else if (mod && e.key === "/") {
+    e.preventDefault();
+    $("shortcutsModal").classList.toggle("hidden");
+  } else if (
+    e.key === "?" &&
+    !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+  ) {
+    e.preventDefault();
+    $("shortcutsModal").classList.toggle("hidden");
+  }
+});
+
+// Response tabs
+function setRightTab(tab: "body" | "headers" | "tests" | "request") {
+  $("tabBodyBtn").classList.toggle("active", tab === "body");
+  $("tabHeadersBtn").classList.toggle("active", tab === "headers");
+  $("tabRespTestsBtn").classList.toggle("active", tab === "tests");
+  $("tabReqPreviewBtn").classList.toggle("active", tab === "request");
+  responseBody.classList.toggle("hidden", tab !== "body");
+  responseHeaders.classList.toggle("hidden", tab !== "headers");
+  $("responseTests").classList.toggle("hidden", tab !== "tests");
+  requestPreviewPane.classList.toggle("hidden", tab !== "request");
+  if (tab === "request") updateRequestPreview();
+}
+$("tabBodyBtn").onclick = () => setRightTab("body");
+$("tabHeadersBtn").onclick = () => setRightTab("headers");
+$("tabRespTestsBtn").onclick = () => setRightTab("tests");
+$("tabReqPreviewBtn").onclick = () => setRightTab("request");
+
+// Modals
+document.querySelectorAll(".close-modal").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const id = btn.getAttribute("data-modal")!;
+    $(id).classList.add("hidden");
+  });
+});
+
+$("importCurlBtn").onclick = () => $("curlModal").classList.remove("hidden");
+$("importAsDraftBtn").onclick = async () => {
+  if (!isTauri() || !activeWorkspace) return showToast("Run `npm run tauri dev` with a workspace");
+  const http = await invoke<string>("convert_curl", {
+    curlCmd: $<HTMLTextAreaElement>("curlInput").value,
+  });
+  const full = await invoke<string>("save_draft", {
+    workspacePath: activeWorkspace,
+    name: `curl-${Math.floor(Date.now() / 1000)}`,
+    content: http,
+  });
+  $("curlModal").classList.add("hidden");
+  await loadWorkspaceContents();
+  const rel = full.replace(`${activeWorkspace}/`, "");
+  const node = treeNodes.find((n) => n.file_path === rel);
+  if (node) await selectRequest(node, 0);
+};
+
+$("importAsCollectionBtn").onclick = async () => {
+  if (!isTauri() || !activeWorkspace) return showToast("Run `npm run tauri dev` with a workspace");
+  const name = prompt("Collection name (e.g. users):");
+  if (!name) return;
+  const rel = name.endsWith(".http") ? name : `${name}.http`;
+  const http = await invoke<string>("convert_curl", {
+    curlCmd: $<HTMLTextAreaElement>("curlInput").value,
+  });
+  await invoke("save_http_file", {
+    path: `${activeWorkspace}/${rel}`,
+    content: http,
+  });
+  $("curlModal").classList.add("hidden");
+  await loadWorkspaceContents();
+  const node = treeNodes.find((n) => n.file_path === rel);
+  if (node) await selectRequest(node, 0);
+};
+
+// Env modal (Visual Key-Value UI backed by http-client.env.json / private.env.json)
+let envModalData: Record<string, Record<string, string>> = {};
+let envModalActiveName = "";
+
+function normalizeEnvMap(rawObj: Record<string, Record<string, unknown>>): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const [envName, vars] of Object.entries(rawObj || {})) {
+    out[envName] = {};
+    for (const [k, v] of Object.entries(vars || {})) {
+      out[envName][k] = typeof v === "string" ? v : JSON.stringify(v);
+    }
+  }
+  return out;
+}
+
+function renderEnvModalUI() {
+  const envSelectEl = $<HTMLSelectElement>("envNameSelect");
+  const names = Object.keys(envModalData).sort();
+  envSelectEl.innerHTML = "";
+
+  if (names.length === 0) {
+    envModalData["dev"] = { baseUrl: "http://localhost:3000" };
+    names.push("dev");
+  }
+  if (!envModalActiveName || !names.includes(envModalActiveName)) {
+    envModalActiveName = names[0];
+  }
+
+  for (const n of names) {
+    const opt = document.createElement("option");
+    opt.value = n;
+    opt.textContent = n;
+    envSelectEl.appendChild(opt);
+  }
+  envSelectEl.value = envModalActiveName;
+
+  const entries = Object.entries(envModalData[envModalActiveName] || {}) as [string, string][];
+  renderKVTable("envVarsTable", entries, "variable", "value", (next) => {
+    const updated: Record<string, string> = {};
+    for (const [k, v] of next) {
+      if (k.trim()) updated[k.trim()] = v;
+    }
+    envModalData[envModalActiveName] = updated;
+  });
+}
+
+async function loadEnvEditor() {
+  if (isTauri() && activeWorkspace) {
+    const raw = await invoke<string>("read_env_file", {
+      workspacePath: activeWorkspace,
+      private: envPrivateMode,
+    });
+    try {
+      envModalData = normalizeEnvMap(JSON.parse(raw));
+    } catch {
+      envModalData = { dev: { baseUrl: "http://localhost:3000" } };
+    }
+  } else {
+    envModalData = normalizeEnvMap(loadedEnvs);
+  }
+  envModalActiveName = envSelect.value || Object.keys(envModalData)[0] || "dev";
+  renderEnvModalUI();
+}
+
+$("editEnvBtn").onclick = async () => {
+  if (isTauri() && !activeWorkspace) return showToast("Open a workspace first");
+  await loadEnvEditor();
+  $("envModal").classList.remove("hidden");
+};
+$<HTMLSelectElement>("envNameSelect").onchange = (e) => {
+  envModalActiveName = (e.target as HTMLSelectElement).value;
+  renderEnvModalUI();
+};
+$("addEnvProfileBtn").onclick = () => {
+  const name = prompt("New environment name (e.g. staging, prod):");
+  if (!name || !name.trim()) return;
+  const trimmed = name.trim();
+  if (!envModalData[trimmed]) envModalData[trimmed] = {};
+  envModalActiveName = trimmed;
+  renderEnvModalUI();
+};
+$("delEnvProfileBtn").onclick = () => {
+  const names = Object.keys(envModalData);
+  if (names.length <= 1) return showToast("Keep at least 1 environment");
+  delete envModalData[envModalActiveName];
+  envModalActiveName = Object.keys(envModalData)[0];
+  renderEnvModalUI();
+};
+$("addEnvVarBtn").onclick = () => {
+  if (!envModalData[envModalActiveName]) envModalData[envModalActiveName] = {};
+  const idx = Object.keys(envModalData[envModalActiveName]).length + 1;
+  envModalData[envModalActiveName][`var${idx}`] = "";
+  renderEnvModalUI();
+};
+$("envSharedBtn").onclick = async () => {
+  envPrivateMode = false;
+  $("envSharedBtn").classList.add("active");
+  $("envPrivateBtn").classList.remove("active");
+  await loadEnvEditor();
+};
+$("envPrivateBtn").onclick = async () => {
+  envPrivateMode = true;
+  $("envPrivateBtn").classList.add("active");
+  $("envSharedBtn").classList.remove("active");
+  await loadEnvEditor();
+};
+$("saveEnvBtn").onclick = async () => {
+  if (isTauri() && activeWorkspace) {
+    await invoke("save_env_file", {
+      workspacePath: activeWorkspace,
+      private: envPrivateMode,
+      content: JSON.stringify(envModalData, null, 2) + "\n",
+    });
+    await loadWorkspaceContents();
+  } else {
+    loadedEnvs = envModalData;
+    const prev = envSelect.value;
+    envSelect.innerHTML = `<option value="">No Env</option>`;
+    for (const n of Object.keys(loadedEnvs).sort()) {
+      const opt = document.createElement("option");
+      opt.value = n;
+      opt.textContent = n;
+      envSelect.appendChild(opt);
+    }
+    if (prev && loadedEnvs[prev]) envSelect.value = prev;
+    else if (loadedEnvs[envModalActiveName]) envSelect.value = envModalActiveName;
+    updateRequestPreview();
+  }
+  $("envModal").classList.add("hidden");
+  showToast("Environment saved");
+};
+
+// Git modal
+async function refreshGitStatus() {
+  const cfgBox = $("gitConfigBox");
+  const changesList = $("gitChangesList");
+
+  if (currentGitInfo.is_git_repo) {
+    const userAvatar = currentGitInfo.user_name
+      ? avatarHtml(currentGitInfo.user_name, currentGitInfo.user_email)
+      : "";
+    cfgBox.innerHTML = `
+      <span class="git-cfg-key">Branch</span><span class="git-cfg-val">${currentGitInfo.branch || "-"}</span>
+      <span class="git-cfg-key">Author</span><span class="git-cfg-val" style="display:inline-flex;align-items:center;gap:6px">${userAvatar}<span>${currentGitInfo.user_name || "(not set)"} &lt;${currentGitInfo.user_email || "-"}&gt;</span></span>
+      <span class="git-cfg-key">Remote</span><span class="git-cfg-val">${currentGitInfo.remote_url || "-"}</span>
+    `;
+  } else {
+    cfgBox.innerHTML = `<span class="git-cfg-key">Git</span><span class="git-cfg-val">Not a git repository</span>`;
+  }
+
+  let changes: GitChangedFile[] = [];
+  if (!isTauri() || !activeWorkspace) {
+    changes = [
+      {
+        status: "M",
+        path: "users.http",
+        last_author: "TonyH",
+        last_author_email: "tony@example.com",
+        updated_at: "2 hours ago",
+      },
+      {
+        status: "A",
+        path: "auth.http",
+        last_author: "Minh Nguyen",
+        last_author_email: "minh@example.com",
+        updated_at: "10 mins ago",
+      },
+    ];
+  } else {
+    try {
+      changes = await invoke<GitChangedFile[]>("get_git_changes", {
+        repoPath: activeWorkspace,
+      });
+    } catch (e) {
+      changesList.innerHTML = `<div class="empty-hint">${String(e)}</div>`;
+      return;
+    }
+  }
+
+  if (changes.length === 0) {
+    changesList.innerHTML = `<div class="empty-hint" style="padding:10px">Working tree clean (no pending changes)</div>`;
+    return;
+  }
+
+  const CONFLICT_CODES = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
+  const hasConflicts = changes.some((c) => CONFLICT_CODES.has(c.status));
+  $("gitAbortBtn").classList.toggle("hidden", !hasConflicts);
+
+  changesList.innerHTML = changes
+    .map((c, idx) => {
+      const author = c.last_author || "Unknown";
+      const av = avatarHtml(author, c.last_author_email);
+      const time = c.updated_at ? ` · ${c.updated_at}` : "";
+      const isConflict = CONFLICT_CODES.has(c.status);
+      const badgeCls = isConflict ? "git-status-code git-status-conflict" : "git-status-code";
+      const badgeText = isConflict ? `CONFLICT (${c.status})` : c.status || "M";
+      const rightSide = isConflict
+        ? `<div class="git-conflict-actions">
+            <button type="button" class="btn btn-ghost btn-xs" data-resolve="ours" data-idx="${idx}">Mine</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-resolve="theirs" data-idx="${idx}">Theirs</button>
+            <button type="button" class="btn btn-primary btn-xs" data-resolve="both" data-idx="${idx}">Keep Both</button>
+          </div>`
+        : `<div class="git-change-author">${av}<span>${author}${time}</span></div>`;
+
+      return `
+        <div class="git-change-row">
+          <div class="git-change-left">
+            <span class="${badgeCls}">${badgeText}</span>
+            <span class="git-change-path">${c.path}</span>
+          </div>
+          ${rightSide}
+        </div>
+      `;
+    })
+    .join("");
+
+  changesList.querySelectorAll<HTMLButtonElement>("[data-resolve]").forEach((btn) => {
+    btn.onclick = async () => {
+      const idx = Number(btn.getAttribute("data-idx"));
+      const strategy = btn.getAttribute("data-resolve")!;
+      const target = changes[idx];
+      if (!target || !isTauri() || !activeWorkspace) return;
+      try {
+        await invoke("resolve_git_conflict", {
+          repoPath: activeWorkspace,
+          filePath: target.path,
+          strategy,
+        });
+        await loadWorkspaceContents();
+        await refreshGitStatus();
+        showToast(`Resolved ${target.path} (${strategy})`);
+      } catch (e) {
+        showToast(String(e));
+      }
+    };
+  });
+}
+$("gitBtn").onclick = async () => {
+  if (isTauri() && !activeWorkspace) return showToast("Open a workspace first");
+  $("gitActionOut").classList.add("hidden");
+  await refreshGitStatus();
+  $("gitModal").classList.remove("hidden");
+};
+$("gitRefreshBtn").onclick = refreshGitStatus;
+$("gitAbortBtn").onclick = async () => {
+  if (!isTauri() || !activeWorkspace) return;
+  try {
+    await invoke("git_abort_merge", { repoPath: activeWorkspace });
+    await loadWorkspaceContents();
+    await refreshGitStatus();
+    showToast("Merge aborted");
+  } catch (e) {
+    showToast(String(e));
+  }
+};
+
+$("gitPullBtn").onclick = async () => {
+  if (!activeWorkspace) return;
+  const outEl = $("gitActionOut");
+  outEl.classList.remove("hidden");
+  try {
+    outEl.textContent = await invoke<string>("git_pull", { repoPath: activeWorkspace });
+    await loadWorkspaceContents();
+    await refreshGitStatus();
+  } catch (e) {
+    outEl.textContent = String(e);
+    await refreshGitStatus();
+  }
+};
+$("gitPushBtn").onclick = async () => {
+  if (!activeWorkspace) return;
+  const msg = $<HTMLInputElement>("gitCommitMsg").value.trim();
+  if (!msg) return showToast("Enter a commit message");
+  const outEl = $("gitActionOut");
+  outEl.classList.remove("hidden");
+  try {
+    outEl.textContent = await invoke<string>("git_commit_push", {
+      repoPath: activeWorkspace,
+      message: msg,
+    });
+    $<HTMLInputElement>("gitCommitMsg").value = "";
+    await refreshGitStatus();
+  } catch (e) {
+    outEl.textContent = String(e);
+  }
+};
+
+let appSettings: AppSettings = {
+  theme: localStorage.getItem("bidhero_theme") || "dark",
+  drafts_dir: localStorage.getItem("bidhero_drafts_dir") || null,
+};
+
+function applyTheme(theme: string) {
+  document.documentElement.setAttribute("data-theme", theme || "dark");
+  localStorage.setItem("bidhero_theme", theme || "dark");
+}
+
+function resolveFilePath(filePath: string): string {
+  if (filePath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
+  return `${activeWorkspace}/${filePath}`;
+}
+
+// Settings modal
+async function openSettingsModal() {
+  if (isTauri()) {
+    appSettings = await invoke<AppSettings>("get_settings");
+  }
+  $<HTMLSelectElement>("themeSelect").value = appSettings.theme || "dark";
+  $<HTMLInputElement>("draftsDirInput").value = appSettings.drafts_dir || "";
+  $<HTMLInputElement>("localOnlyCheckbox").checked = isActiveWorkspaceLocalOnly();
+  $("settingsModal").classList.remove("hidden");
+}
+
+$("settingsBtn").onclick = openSettingsModal;
+$<HTMLSelectElement>("themeSelect").onchange = (e) => {
+  applyTheme((e.target as HTMLSelectElement).value);
+};
+$("browseDraftsBtn").onclick = async () => {
+  if (!isTauri()) return showToast("Run `npm run tauri dev` to browse folders");
+  const picked = await invoke<string | null>("pick_folder");
+  if (picked) $<HTMLInputElement>("draftsDirInput").value = picked;
+};
+$("resetDraftsBtn").onclick = () => {
+  $<HTMLInputElement>("draftsDirInput").value = "";
+};
+$("saveSettingsBtn").onclick = async () => {
+  const theme = $<HTMLSelectElement>("themeSelect").value;
+  const rawDir = $<HTMLInputElement>("draftsDirInput").value.trim();
+  const localOnly = $<HTMLInputElement>("localOnlyCheckbox").checked;
+  appSettings = {
+    theme,
+    drafts_dir: rawDir || null,
+  };
+  applyTheme(theme);
+  if (rawDir) localStorage.setItem("bidhero_drafts_dir", rawDir);
+  else localStorage.removeItem("bidhero_drafts_dir");
+
+  if (isTauri()) {
+    await invoke("save_settings", { settings: appSettings });
+    if (activeWorkspace) {
+      workspaces = await invoke<SavedWorkspace[]>("set_workspace_local_only", {
+        path: activeWorkspace,
+        localOnly,
+      });
+    }
+    await loadWorkspaceContents();
+  } else {
+    if (workspaces.length === 0) {
+      workspaces = [{ name: "preview", path: "/preview", local_only: localOnly }];
+      activeWorkspace = "/preview";
+    } else {
+      const ws = workspaces.find((w) => w.path === activeWorkspace);
+      if (ws) ws.local_only = localOnly;
+    }
+    renderGitBadge();
+  }
+  $("settingsModal").classList.add("hidden");
+  showToast("Settings saved");
+};
+
+// Collection Runner Modal
+async function runCollectionModal(node: CollectionNode) {
+  $("runnerTitle").textContent = `Collection Runner: ${node.display_name}`;
+  $("runnerSummary").innerHTML = `<span>Running ${node.requests.length} request(s)...</span>`;
+  $("runnerStepsList").innerHTML = "";
+  $("runnerModal").classList.remove("hidden");
+
+  if (!isTauri() || !activeWorkspace) {
+    $("runnerSummary").innerHTML = `
+      <span>Total: <b>${node.requests.length}</b></span>
+      <span class="assert-pass">Passed: ${node.requests.length}</span>
+      <span class="meta-text">Preview mode</span>`;
+    $("runnerStepsList").innerHTML = node.requests
+      .map(
+        (r) => `
+      <div class="git-change-row">
+        <div class="git-change-left">
+          <span class="method-tag method-${r.method}">${r.method}</span>
+          <span>${r.name}</span>
+        </div>
+        <span class="assert-pass">200 Preview</span>
+      </div>`
+      )
+      .join("");
+    return;
+  }
+
+  try {
+    const report = await invoke<CollectionRunReport>("run_collection", {
+      workspacePath: activeWorkspace,
+      relFile: node.file_path,
+      activeEnv: envSelect.value || null,
+    });
+    $("runnerSummary").innerHTML = `
+      <span>Total: <b>${report.total}</b></span>
+      <span class="assert-pass">Passed: ${report.passed}</span>
+      <span class="${report.failed > 0 ? "assert-fail" : "meta-text"}">Failed: ${report.failed}</span>
+      <span class="meta-text">${report.total_elapsed_ms} ms</span>`;
+    $("runnerStepsList").innerHTML = report.steps
+      .map((s) => {
+        const badge = s.passed
+          ? `<span class="assert-pass">${s.status ?? 200} · ${s.elapsed_ms}ms</span>`
+          : `<span class="assert-fail">${s.error || `Status ${s.status}`}</span>`;
+        return `
+          <div class="git-change-row">
+            <div class="git-change-left">
+              <span class="method-tag method-${s.method}">${s.method}</span>
+              <span>${s.name}</span>
+            </div>
+            ${badge}
+          </div>`;
+      })
+      .join("");
+  } catch (e) {
+    $("runnerSummary").innerHTML = `<span class="assert-fail">${String(e)}</span>`;
+  }
+}
+
+// Local Mock Server Modal
+function renderMockStatus(dto: MockStatusDto) {
+  const badge = $("mockStatusBadge");
+  if (dto.running) {
+    badge.textContent = `Running http://127.0.0.1:${dto.port}`;
+    badge.className = "status-pill status-ok";
+    $("stopMockBtn").classList.remove("hidden");
+  } else {
+    badge.textContent = "Stopped";
+    badge.className = "status-pill";
+    $("stopMockBtn").classList.add("hidden");
+  }
+
+  if (dto.routes.length === 0) {
+    $("mockRoutesList").innerHTML = `<div class="empty-hint" style="padding:10px">Start the mock server to expose your collection endpoints locally.</div>`;
+  } else {
+    $("mockRoutesList").innerHTML = dto.routes
+      .map(
+        (r) => `
+      <div class="git-change-row">
+        <div class="git-change-left">
+          <span class="method-tag method-${r.method}">${r.method}</span>
+          <span class="git-change-path">${r.path}</span>
+        </div>
+        <span class="meta-text">${r.collection} / ${r.name}</span>
+      </div>`
+      )
+      .join("");
+  }
+}
+
+$("mockBtn").onclick = async () => {
+  if (isTauri()) {
+    const status = await invoke<MockStatusDto>("get_mock_status");
+    renderMockStatus(status);
+  } else {
+    renderMockStatus({ running: false, port: null, routes: [] });
+  }
+  $("mockModal").classList.remove("hidden");
+};
+
+$("startMockBtn").onclick = async () => {
+  const port = Number($<HTMLInputElement>("mockPortInput").value) || 4567;
+  if (!isTauri() || !activeWorkspace) {
+    renderMockStatus({
+      running: true,
+      port,
+      routes: treeNodes
+        .filter((n) => !n.is_draft)
+        .flatMap((n) =>
+          n.requests.map((r) => ({
+            method: r.method,
+            path: r.url.replace(/\{\{[^}]+\}\}/g, ""),
+            collection: n.display_name,
+            name: r.name,
+          }))
+        ),
+    });
+    return showToast(`Mock preview on :${port}`);
+  }
+  try {
+    const dto = await invoke<MockStatusDto>("start_mock", {
+      workspacePath: activeWorkspace,
+      port,
+    });
+    renderMockStatus(dto);
+    showToast(`Mock server started on :${dto.port}`);
+  } catch (e) {
+    showToast(String(e));
+  }
+};
+
+$("stopMockBtn").onclick = async () => {
+  if (!isTauri()) {
+    renderMockStatus({ running: false, port: null, routes: [] });
+    return;
+  }
+  const dto = await invoke<MockStatusDto>("stop_mock");
+  renderMockStatus(dto);
+  showToast("Mock server stopped");
+};
+
+// 1-Click Edge Panel Toggles + Drag-to-Resize (Left Sidebar & Right Response Pane)
+const layoutEl = document.querySelector(".layout") as HTMLElement;
+const workspaceMainEl = $("workspaceMain");
+const toggleSidebarBtn = $("toggleSidebarBtn");
+const toggleResponseBtn = $("toggleResponseBtn");
+
+function applyPanelStates() {
+  const hideSidebar = localStorage.getItem("bidhero_hide_sidebar") === "1";
+  const hideResponse = localStorage.getItem("bidhero_hide_response") === "1";
+  layoutEl.classList.toggle("sidebar-collapsed", hideSidebar);
+  workspaceMainEl.classList.toggle("response-collapsed", hideResponse);
+
+  const savedSbW = localStorage.getItem("bidhero_sidebar_width");
+  if (savedSbW) {
+    document.documentElement.style.setProperty("--sidebar-width", `${savedSbW}px`);
+  }
+  const savedSplit = localStorage.getItem("bidhero_split_ratio");
+  if (savedSplit) {
+    const ratio = Number(savedSplit);
+    if (ratio > 0.2 && ratio < 0.8) {
+      document.documentElement.style.setProperty("--split-left", `${ratio}fr`);
+      document.documentElement.style.setProperty("--split-right", `${1 - ratio}fr`);
+    }
+  }
+}
+
+function attachDragOrClick(
+  btn: HTMLElement,
+  onClick: () => void,
+  onDrag: (e: MouseEvent) => void
+) {
+  btn.addEventListener("mousedown", (startEv) => {
+    if (startEv.button !== 0) return;
+    startEv.preventDefault();
+    const startX = startEv.clientX;
+    const startY = startEv.clientY;
+    let moved = false;
+    btn.classList.add("dragging");
+
+    const onMove = (moveEv: MouseEvent) => {
+      if (Math.abs(moveEv.clientX - startX) > 3 || Math.abs(moveEv.clientY - startY) > 3) {
+        moved = true;
+      }
+      if (moved) onDrag(moveEv);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      btn.classList.remove("dragging");
+      if (!moved) onClick();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+}
+
+attachDragOrClick(
+  toggleSidebarBtn,
+  () => {
+    const next = !layoutEl.classList.contains("sidebar-collapsed");
+    localStorage.setItem("bidhero_hide_sidebar", next ? "1" : "0");
+    applyPanelStates();
+  },
+  (e) => {
+    if (layoutEl.classList.contains("sidebar-collapsed")) {
+      localStorage.setItem("bidhero_hide_sidebar", "0");
+      layoutEl.classList.remove("sidebar-collapsed");
+    }
+    const clamped = Math.max(180, Math.min(460, e.clientX));
+    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+    localStorage.setItem("bidhero_sidebar_width", String(Math.round(clamped)));
+  }
+);
+
+attachDragOrClick(
+  toggleResponseBtn,
+  () => {
+    const next = !workspaceMainEl.classList.contains("response-collapsed");
+    localStorage.setItem("bidhero_hide_response", next ? "1" : "0");
+    applyPanelStates();
+  },
+  (e) => {
+    if (workspaceMainEl.classList.contains("response-collapsed")) {
+      localStorage.setItem("bidhero_hide_response", "0");
+      workspaceMainEl.classList.remove("response-collapsed");
+    }
+    const rect = workspaceMainEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0.25, Math.min(0.75, (e.clientX - rect.left) / rect.width));
+    document.documentElement.style.setProperty("--split-left", `${ratio.toFixed(3)}fr`);
+    document.documentElement.style.setProperty("--split-right", `${(1 - ratio).toFixed(3)}fr`);
+    localStorage.setItem("bidhero_split_ratio", ratio.toFixed(3));
+  }
+);
+
+// Init
+applyPanelStates();
+applyTheme(appSettings.theme);
+refreshWorkspaces().catch((err) => {
+  console.warn("Workspace load skipped:", err);
+});

@@ -1,0 +1,498 @@
+use crate::{
+    git::get_request_author_meta,
+    http_file::{parse_http_file, serialize_http_file},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionRequestItem {
+    pub index: usize,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub author: Option<String>,
+    pub author_email: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionNode {
+    /// Clean display name without `.http` / `.http.tmp`
+    pub display_name: String,
+    /// Relative path on disk (internal)
+    pub file_path: String,
+    pub is_draft: bool,
+    pub requests: Vec<CollectionRequestItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceEntry {
+    pub path: String,
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedWorkspace {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub theme: String,
+    pub drafts_dir: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            drafts_dir: None,
+        }
+    }
+}
+
+fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("bid-hero")
+}
+
+fn registry_path() -> PathBuf {
+    config_dir().join("workspaces.json")
+}
+
+fn settings_path() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+pub fn load_app_settings() -> AppSettings {
+    fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_app_settings(settings: &AppSettings) -> io::Result<()> {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(settings).unwrap_or_else(|_| "{}".into());
+    fs::write(path, json)
+}
+
+pub fn load_saved_workspaces() -> Vec<SavedWorkspace> {
+    let path = registry_path();
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_workspaces_list(list: &[SavedWorkspace]) -> io::Result<()> {
+    let path = registry_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(list).unwrap_or_else(|_| "[]".into());
+    fs::write(path, json)
+}
+
+pub fn register_workspace(workspace_root: &Path) -> io::Result<Vec<SavedWorkspace>> {
+    ensure_draft_gitignored(workspace_root)?;
+    let abs = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let abs_str = abs.to_string_lossy().to_string();
+    let name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| abs_str.clone());
+
+    let mut list = load_saved_workspaces();
+    if !list.iter().any(|w| w.path == abs_str) {
+        list.push(SavedWorkspace {
+            name,
+            path: abs_str,
+            local_only: false,
+        });
+        save_workspaces_list(&list)?;
+    }
+    Ok(list)
+}
+
+pub fn set_workspace_local_only(path: &str, local_only: bool) -> io::Result<Vec<SavedWorkspace>> {
+    let mut list = load_saved_workspaces();
+    for w in &mut list {
+        if w.path == path {
+            w.local_only = local_only;
+        }
+    }
+    save_workspaces_list(&list)?;
+    if local_only {
+        ensure_local_only_git_exclude(Path::new(path))?;
+    }
+    Ok(list)
+}
+
+pub fn is_workspace_local_only(workspace_root: &Path) -> bool {
+    let abs = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let abs_str = abs.to_string_lossy().to_string();
+    load_saved_workspaces()
+        .into_iter()
+        .find(|w| w.path == abs_str || Path::new(&w.path) == workspace_root)
+        .map(|w| w.local_only)
+        .unwrap_or(false)
+}
+
+/// Write `*.http`, `*.http.tmp`, `http-client.env.json`, `http-client.private.env.json`
+/// into `.git/info/exclude` so Git never tracks them and `.gitignore` stays untouched.
+pub fn ensure_local_only_git_exclude(workspace_root: &Path) -> io::Result<()> {
+    let git_dir = workspace_root.join(".git");
+    if !git_dir.exists() {
+        return Ok(());
+    }
+    let exclude_path = git_dir.join("info").join("exclude");
+    if let Some(parent) = exclude_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut content = fs::read_to_string(&exclude_path).unwrap_or_default();
+    let mut changed = false;
+    for pattern in [
+        "*.http",
+        "*.http.tmp",
+        "http-client.env.json",
+        "http-client.private.env.json",
+    ] {
+        if !content.lines().any(|l| l.trim() == pattern) {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(pattern);
+            content.push('\n');
+            changed = true;
+        }
+    }
+    if changed {
+        fs::write(exclude_path, content)?;
+    }
+    Ok(())
+}
+
+pub fn unregister_workspace(path_to_remove: &str) -> io::Result<Vec<SavedWorkspace>> {
+    let mut list = load_saved_workspaces();
+    list.retain(|w| w.path != path_to_remove);
+    save_workspaces_list(&list)?;
+    Ok(list)
+}
+
+/// Ensure `*.http.tmp` and `http-client.private.env.json` are listed in `.gitignore`.
+pub fn ensure_draft_gitignored(workspace_root: &Path) -> io::Result<()> {
+    let gitignore = workspace_root.join(".gitignore");
+    let mut content = fs::read_to_string(&gitignore).unwrap_or_default();
+    let mut changed = false;
+
+    for pattern in ["*.http.tmp", "http-client.private.env.json"] {
+        if !content.lines().any(|l| l.trim() == pattern) {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(pattern);
+            content.push('\n');
+            changed = true;
+        }
+    }
+
+    if changed {
+        fs::write(gitignore, content)?;
+    }
+    Ok(())
+}
+
+/// List `.http` and `.http.tmp` files recursively under `workspace_root` (ignoring `.git`, `node_modules`, `target`).
+pub fn list_workspace_files(workspace_root: &Path) -> io::Result<Vec<WorkspaceEntry>> {
+    let mut entries = Vec::new();
+    collect_files(workspace_root, workspace_root, &mut entries)?;
+    entries.sort_by(|a, b| a.is_draft.cmp(&b.is_draft).then(a.path.cmp(&b.path)));
+    Ok(entries)
+}
+
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<WorkspaceEntry>,
+) -> io::Result<()> {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for item in read_dir.flatten() {
+        let Ok(ft) = item.file_type() else {
+            continue;
+        };
+        let path = item.path();
+        let name = item.file_name();
+        let name_str = name.to_string_lossy();
+
+        if ft.is_dir() {
+            if name_str == ".git" || name_str == "node_modules" || name_str == "target" || name_str.starts_with('.') {
+                continue;
+            }
+            let _ = collect_files(root, &path, out);
+        } else if ft.is_file() && (name_str.ends_with(".http.tmp") || name_str.ends_with(".http")) {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .to_string();
+            out.push(WorkspaceEntry {
+                path: rel,
+                is_draft: name_str.ends_with(".http.tmp"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Save a draft request as `*.http.tmp` inside `custom_drafts_dir` (if configured) or `workspace_root`.
+pub fn save_draft(
+    workspace_root: &Path,
+    custom_drafts_dir: Option<&Path>,
+    name: &str,
+    content: &str,
+) -> io::Result<PathBuf> {
+    let base_dir = match custom_drafts_dir {
+        Some(dir) => {
+            fs::create_dir_all(dir)?;
+            dir
+        }
+        None => {
+            if is_workspace_local_only(workspace_root) {
+                ensure_local_only_git_exclude(workspace_root)?;
+            } else {
+                ensure_draft_gitignored(workspace_root)?;
+            }
+            workspace_root
+        }
+    };
+    let file_name = if name.ends_with(".http.tmp") {
+        name.to_string()
+    } else {
+        format!("{name}.http.tmp")
+    };
+    let target = base_dir.join(file_name);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&target, content)?;
+    Ok(target)
+}
+
+/// Promote a `*.http.tmp` draft into a tracked `*.http` file in the workspace.
+pub fn promote_draft(draft_path: &Path, target_http_path: &Path) -> io::Result<()> {
+    if let Some(parent) = target_http_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(draft_path, target_http_path)
+}
+
+/// Build a Postman/Bruno-style collection tree from `.http` files in `workspace_root`
+/// and `.http.tmp` drafts in `custom_drafts_dir` (or `workspace_root` if unset).
+pub fn get_workspace_tree(
+    workspace_root: &Path,
+    custom_drafts_dir: Option<&Path>,
+) -> io::Result<Vec<CollectionNode>> {
+    let mut entries = list_workspace_files(workspace_root)?;
+    if let Some(draft_dir) = custom_drafts_dir {
+        entries.retain(|e| !e.is_draft);
+        if draft_dir.exists() {
+            let mut custom_entries = Vec::new();
+            collect_files(draft_dir, draft_dir, &mut custom_entries)?;
+            for mut ce in custom_entries {
+                if ce.is_draft {
+                    ce.path = draft_dir.join(&ce.path).to_string_lossy().to_string();
+                    entries.push(ce);
+                }
+            }
+        }
+    }
+    let mut nodes = Vec::new();
+
+    for entry in entries {
+        let full = if Path::new(&entry.path).is_absolute() {
+            PathBuf::from(&entry.path)
+        } else {
+            workspace_root.join(&entry.path)
+        };
+        let raw = fs::read_to_string(&full).unwrap_or_default();
+        let parsed = parse_http_file(&raw);
+
+        let name_source = Path::new(&entry.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|_| entry.is_draft && Path::new(&entry.path).is_absolute())
+            .unwrap_or_else(|| entry.path.clone());
+
+        let display_name = name_source
+            .strip_suffix(".http.tmp")
+            .or_else(|| name_source.strip_suffix(".http"))
+            .unwrap_or(&name_source)
+            .to_string();
+
+        let requests = parsed
+            .requests
+            .into_iter()
+            .map(|r| {
+                let meta = if entry.is_draft {
+                    None
+                } else {
+                    get_request_author_meta(workspace_root, &entry.path, r.start_line)
+                };
+                CollectionRequestItem {
+                    index: r.index,
+                    name: r.name,
+                    method: r.method,
+                    url: r.url,
+                    author: if entry.is_draft {
+                        Some("Local Draft".to_string())
+                    } else {
+                        meta.as_ref().map(|m| m.name.clone())
+                    },
+                    author_email: meta.as_ref().map(|m| m.email.clone()),
+                    updated_at: meta.map(|m| m.updated_at),
+                }
+            })
+            .collect();
+
+        nodes.push(CollectionNode {
+            display_name,
+            file_path: entry.path,
+            is_draft: entry.is_draft,
+            requests,
+        });
+    }
+
+    Ok(nodes)
+}
+
+/// Move a single request from `source_path` (at `request_index`) into `target_path`.
+/// If `is_source_draft` is true and the draft becomes empty, the `.http.tmp` file is removed.
+pub fn move_request_between_files(
+    source_path: &Path,
+    request_index: usize,
+    target_path: &Path,
+    is_source_draft: bool,
+) -> io::Result<()> {
+    if source_path == target_path {
+        return Ok(());
+    }
+
+    let src_raw = fs::read_to_string(source_path)?;
+    let mut src_doc = parse_http_file(&src_raw);
+    if request_index >= src_doc.requests.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Request index out of bounds",
+        ));
+    }
+
+    let moved_req = src_doc.requests.remove(request_index);
+
+    let tgt_raw = fs::read_to_string(target_path).unwrap_or_default();
+    let mut tgt_doc = parse_http_file(&tgt_raw);
+    tgt_doc.requests.push(moved_req);
+
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(target_path, serialize_http_file(&tgt_doc))?;
+
+    if is_source_draft && src_doc.requests.is_empty() {
+        fs::remove_file(source_path)?;
+    } else {
+        fs::write(source_path, serialize_http_file(&src_doc))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_is_gitignored_and_promotable() {
+        let dir = std::env::temp_dir().join("http_client_core_ws_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let draft = save_draft(&dir, None, "scratch", "GET https://example.com\n").unwrap();
+        assert!(draft.ends_with("scratch.http.tmp"));
+
+        let gitignore = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gitignore.lines().any(|l| l == "*.http.tmp"));
+        assert!(gitignore.lines().any(|l| l == "http-client.private.env.json"));
+
+        let promoted = dir.join("users/get.http");
+        promote_draft(&draft, &promoted).unwrap();
+        assert!(!draft.exists());
+        assert!(promoted.exists());
+
+        let listed = list_workspace_files(&dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].is_draft);
+        assert_eq!(listed[0].path, "users/get.http");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moves_request_from_draft_and_between_collections() {
+        let dir = std::env::temp_dir().join("http_client_core_move_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let draft = save_draft(&dir, None, "scratch", "### Ping\nGET https://httpbin.org/get\n").unwrap();
+        let col_a = dir.join("users.http");
+        let col_b = dir.join("orders.http");
+        fs::write(&col_a, "### List Users\nGET https://example.com/users\n").unwrap();
+        fs::write(&col_b, "### List Orders\nGET https://example.com/orders\n").unwrap();
+
+        // Move draft into users.http -> draft file should be removed
+        move_request_between_files(&draft, 0, &col_a, true).unwrap();
+        assert!(!draft.exists());
+
+        // Move request index 1 (Ping) from users.http to orders.http
+        move_request_between_files(&col_a, 1, &col_b, false).unwrap();
+
+        let tree = get_workspace_tree(&dir, None).unwrap();
+        let users_node = tree.iter().find(|n| n.display_name == "users").unwrap();
+        let orders_node = tree.iter().find(|n| n.display_name == "orders").unwrap();
+        assert_eq!(users_node.requests.len(), 1);
+        assert_eq!(orders_node.requests.len(), 2);
+        assert_eq!(orders_node.requests[1].name, "Ping");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_only_excludes_via_git_info_exclude_without_touching_gitignore() {
+        let dir = std::env::temp_dir().join("bidhero_local_only_exclude_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+
+        ensure_local_only_git_exclude(&dir).unwrap();
+        assert!(!dir.join(".gitignore").exists());
+
+        let exclude = fs::read_to_string(dir.join(".git/info/exclude")).unwrap();
+        assert!(exclude.lines().any(|l| l == "*.http"));
+        assert!(exclude.lines().any(|l| l == "*.http.tmp"));
+        assert!(exclude.lines().any(|l| l == "http-client.env.json"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
