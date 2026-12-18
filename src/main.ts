@@ -1481,14 +1481,17 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
 }
 
 function renderEnvDropdown(names: string[], preferred?: string) {
-  if (preferred !== undefined) {
+  if (preferred === "") {
+    activeEnvName = "";
+  } else if (preferred !== undefined) {
     activeEnvName = names.includes(preferred) ? preferred : names[0] || "";
   } else if (activeEnvName && !names.includes(activeEnvName)) {
     activeEnvName = names[0] || "";
   } else if (!activeEnvName && names.length > 0 && preferred === undefined) {
     activeEnvName = names.includes("dev") ? "dev" : names[0];
   }
-  envDropdown.setLabel(activeEnvName || "No Env");
+  envDropdown.setLabel(activeEnvName || "-- No Env --");
+  $("envTrigger").classList.toggle("is-empty", activeEnvName === "");
 
   const selectEnv = (name: string) => {
     activeEnvName = name;
@@ -1500,8 +1503,9 @@ function renderEnvDropdown(names: string[], preferred?: string) {
   envDropdown.setOptions([
     {
       value: "",
-      label: "No Env",
+      label: "-- No Env --",
       active: activeEnvName === "",
+      className: "ctx-muted",
       onSelect: () => selectEnv(""),
     },
     ...names.map((n) => ({

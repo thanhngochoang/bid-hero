@@ -1490,6 +1490,11 @@ kbd {
   fill: #f59e0b;
   stroke: var(--surface);
 }
+.ctx-item.ctx-muted,
+.env-trigger.is-empty #envTriggerLabel {
+  color: var(--muted);
+  font-style: italic;
+}
 .workspace-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;
