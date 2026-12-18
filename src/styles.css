@@ -1483,6 +1483,13 @@ kbd {
 .collection-crumb.clickable:hover {
   color: var(--accent);
 }
+.brand-b {
+  fill: var(--text);
+}
+.brand-bolt {
+  fill: #f59e0b;
+  stroke: var(--surface);
+}
 .workspace-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;
