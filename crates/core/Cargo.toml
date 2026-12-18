@@ -1,6 +1,6 @@
 [package]
 name = "http-client-core"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Core Rust engine for BidHero: .http parser/writer, cURL & OpenAPI importer, multi-protocol runner (REST, GraphQL, gRPC, WebSocket, SSE, MQTT), auth, mock server, and Git sync."

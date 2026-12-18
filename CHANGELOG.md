@@ -2,6 +2,12 @@
 
 All notable changes to **BidHero** are documented in this file.
 
+## [1.0.1] - 2026-12-18
+
+### Changed
+- **Web Components Architecture**: Split `index.html` into zero-dependency native Light DOM Web Components (`<bh-header>`, `<bh-sidebar>`, `<bh-request-pane>`, `<bh-response-pane>`, `<bh-modals>`).
+- **Linux Release**: Build only `.deb` on Linux and drop the heavy `.AppImage` bundle.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

@@ -1,3 +1,4 @@
+import "./components/layout";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,

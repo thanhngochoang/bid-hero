@@ -1,0 +1,245 @@
+import { defineLightElement } from "./defineLightElement";
+
+defineLightElement(
+  "bh-modals",
+  `
+  <div id="curlModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Import cURL</h3>
+        <button class="icon-btn close-modal" data-modal="curlModal">✕</button>
+      </div>
+      <textarea id="curlInput" class="modal-textarea" placeholder="Paste curl command here (from Chrome DevTools, Swagger, etc.)..."></textarea>
+      <div class="modal-actions">
+        <button id="importAsDraftBtn" class="btn btn-secondary">Save to Drafts</button>
+        <button id="importAsCollectionBtn" class="btn btn-primary">Add to Collection</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="envModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Environments</h3>
+        <button class="icon-btn close-modal" data-modal="envModal">✕</button>
+      </div>
+      <div class="env-toolbar">
+        <div class="tab-group">
+          <button id="envSharedBtn" class="tab-btn active">Shared (Git)</button>
+          <button id="envPrivateBtn" class="tab-btn">Private (Local only)</button>
+        </div>
+        <div class="env-selector-row">
+          <select id="envNameSelect" class="select"></select>
+          <button id="addEnvProfileBtn" class="btn btn-secondary btn-xs" type="button">+ New Env</button>
+          <button id="delEnvProfileBtn" class="btn btn-ghost btn-xs" type="button" title="Delete environment">✕</button>
+        </div>
+      </div>
+      <div class="kv-header">
+        <span>Environment Variables</span>
+        <button id="addEnvVarBtn" class="btn btn-ghost btn-xs" type="button">+ Add Variable</button>
+      </div>
+      <div id="envVarsTable" class="kv-table env-kv-scroll"></div>
+      <div class="modal-actions">
+        <button id="saveEnvBtn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="gitModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Git Workspace Sync</h3>
+        <button class="icon-btn close-modal" data-modal="gitModal">✕</button>
+      </div>
+      <div id="gitConfigBox" class="git-config-box"></div>
+      <div id="gitChangesList" class="git-changes-list"></div>
+      <input id="gitCommitMsg" class="input" type="text" placeholder="Commit message (e.g. feat: add auth requests)" />
+      <div class="modal-actions">
+        <button id="gitRefreshBtn" class="btn btn-ghost">Refresh</button>
+        <button id="gitAbortBtn" class="btn btn-ghost hidden">Abort Merge</button>
+        <button id="gitPullBtn" class="btn btn-secondary">Pull</button>
+        <button id="gitPushBtn" class="btn btn-primary">Commit & Push</button>
+      </div>
+      <pre id="gitActionOut" class="git-action-box hidden"></pre>
+    </div>
+  </div>
+
+  <div id="rawModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="rawModalTitle">Raw .http File</h3>
+        <button class="icon-btn close-modal" data-modal="rawModal">✕</button>
+      </div>
+      <pre id="rawModalContent" class="git-status-box raw-modal-pre"></pre>
+      <div class="modal-actions">
+        <button id="copyRawBtn" class="btn btn-primary">Copy .http</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="shortcutsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Keyboard Shortcuts</h3>
+        <button class="icon-btn close-modal" data-modal="shortcutsModal">✕</button>
+      </div>
+      <div class="shortcuts-grid">
+        <div class="shortcut-row"><span>Send Request</span><kbd>⌘ / Ctrl + ↵</kbd></div>
+        <div class="shortcut-row"><span>Save Collection / Draft</span><kbd>⌘ / Ctrl + S</kbd></div>
+        <div class="shortcut-row"><span>New Draft</span><kbd>⌘ / Ctrl + N</kbd></div>
+        <div class="shortcut-row"><span>Import cURL</span><kbd>⌘ / Ctrl + I</kbd></div>
+        <div class="shortcut-row"><span>Focus URL Bar</span><kbd>⌘ / Ctrl + L</kbd></div>
+        <div class="shortcut-row"><span>Filter Requests</span><kbd>⌘ / Ctrl + K</kbd></div>
+        <div class="shortcut-row"><span>Git Sync</span><kbd>⌘ / Ctrl + G</kbd></div>
+        <div class="shortcut-row"><span>Environments</span><kbd>⌘ / Ctrl + E</kbd></div>
+        <div class="shortcut-row"><span>Settings</span><kbd>⌘ / Ctrl + ,</kbd></div>
+        <div class="shortcut-row"><span>Close Modal / Menu</span><kbd>Esc</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Settings</h3>
+        <button class="icon-btn close-modal" data-modal="settingsModal">✕</button>
+      </div>
+      <div class="field-group">
+        <label>Theme</label>
+        <select id="themeSelect" class="select">
+          <option value="dark">Dark (Default)</option>
+          <option value="midnight">Midnight Blue</option>
+          <option value="light">Light</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>Drafts Folder (empty = Workspace root)</label>
+        <div class="settings-path-row">
+          <input id="draftsDirInput" class="input" type="text" placeholder="Default (Workspace root)" />
+          <button id="browseDraftsBtn" class="btn btn-secondary" type="button">Browse...</button>
+          <button id="resetDraftsBtn" class="btn btn-ghost" type="button">Reset</button>
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="checkbox-row">
+          <input id="localOnlyCheckbox" type="checkbox" />
+          <span>Local-only Workspace (exclude <code>.http</code> & env via <code>.git/info/exclude</code>, no Git tracking)</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="openapiModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Import OpenAPI (JSON / YAML)</h3>
+        <button class="icon-btn close-modal" data-modal="openapiModal">✕</button>
+      </div>
+      <textarea id="openapiInput" class="modal-textarea" placeholder="Paste OpenAPI 3.x JSON or YAML spec here..."></textarea>
+      <div class="modal-actions">
+        <button id="browseOpenApiBtn" class="btn btn-secondary" type="button">Load File...</button>
+        <button id="runImportOpenApiBtn" class="btn btn-primary" type="button">Import Collections</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="docsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Generated API Documentation (Markdown)</h3>
+        <button class="icon-btn close-modal" data-modal="docsModal">✕</button>
+      </div>
+      <pre id="docsContent" class="git-status-box raw-modal-pre"></pre>
+      <div class="modal-actions">
+        <button id="copyDocsBtn" class="btn btn-secondary" type="button">Copy Markdown</button>
+        <button id="saveDocsBtn" class="btn btn-primary" type="button">Save API-DOCS.md</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="runnerModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="runnerTitle">Collection Runner</h3>
+        <button class="icon-btn close-modal" data-modal="runnerModal">✕</button>
+      </div>
+      <div id="runnerSummary" class="runner-summary"></div>
+      <div id="runnerStepsList" class="git-changes-list"></div>
+    </div>
+  </div>
+
+  <div id="mockModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Local Mock Server</h3>
+        <button class="icon-btn close-modal" data-modal="mockModal">✕</button>
+      </div>
+      <div class="env-toolbar">
+        <div class="env-selector-row">
+          <span id="mockStatusBadge" class="status-pill">Stopped</span>
+          <input id="mockPortInput" class="input input-sm" type="number" value="4567" style="width:90px" />
+        </div>
+        <div class="env-selector-row">
+          <button id="startMockBtn" class="btn btn-primary btn-xs" type="button">Start Mock</button>
+          <button id="stopMockBtn" class="btn btn-ghost btn-xs hidden" type="button">Stop</button>
+        </div>
+      </div>
+      <div id="mockRoutesList" class="git-changes-list"></div>
+    </div>
+  </div>
+
+  <div id="collectionAuthModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="collectionAuthTitle">Collection Auth</h3>
+        <button class="icon-btn close-modal" data-modal="collectionAuthModal">✕</button>
+      </div>
+      <div class="auth-row">
+        <label>Type</label>
+        <select id="colAuthTypeSelect" class="select">
+          <option value="none">No Auth</option>
+          <option value="bearer">Bearer Token</option>
+          <option value="basic">Basic Auth</option>
+          <option value="apikey">API Key</option>
+          <option value="oauth2">OAuth 2.0</option>
+          <option value="digest">Digest Auth</option>
+          <option value="awssigv4">AWS SigV4</option>
+        </select>
+      </div>
+      <div id="colAuthFields" class="auth-fields"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost close-modal" data-modal="collectionAuthModal">Cancel</button>
+        <button id="saveColAuthBtn" class="btn btn-primary" type="button">Save Collection Auth</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="saveTargetModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Save Request to Collection</h3>
+        <button class="icon-btn close-modal" data-modal="saveTargetModal">✕</button>
+      </div>
+      <div class="field-group">
+        <label>Request Name</label>
+        <input id="saveReqNameInput" class="input" type="text" placeholder="e.g. Get Users" />
+      </div>
+      <div class="field-group">
+        <label>Target Collection</label>
+        <select id="saveTargetSelect" class="select" style="max-width:none;width:100%"></select>
+      </div>
+      <div id="saveNewColGroup" class="field-group hidden">
+        <label>New Collection File Name</label>
+        <input id="saveNewColInput" class="input" type="text" placeholder="e.g. users or auth/tokens" />
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost close-modal" data-modal="saveTargetModal">Cancel</button>
+        <button id="confirmSaveTargetBtn" class="btn btn-primary" type="button">Save Request</button>
+      </div>
+    </div>
+  </div>
+`
+);

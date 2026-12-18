@@ -84,6 +84,7 @@
 
 * { box-sizing: border-box; }
 button, input, select, textarea { font-family: inherit; }
+bh-header, bh-sidebar, bh-request-pane, bh-response-pane, bh-modals { display: contents; }
 
 html, body, #app {
   margin: 0;
