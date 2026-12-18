@@ -2,6 +2,18 @@
 
 All notable changes to **BidHero** are documented in this file.
 
+## [1.0.0] - 2026-12-18
+
+### Added
+- **Inherit Auth from Collection**: Configure collection-level authentication (`# @collection-auth <Header>: <Value>`) and inherit it per request (`# @auth inherit`) across Bearer, Basic, API Key, OAuth 2.0, Digest, and AWS SigV4.
+- **Unified `Dropdown` Component**: Shared custom dropdown (`src/components/Dropdown.ts`) across Workspace, Environment (`-- No Env --`), Import, More Tools, and Save split-button menus.
+- **Save Request to Collection Modal & Clickable Breadcrumb**: Smooth workflow for saving unassigned requests or moving requests/drafts into existing or newly created collections.
+
+### Fixed & Improved
+- Restored `.btn.btn-send` orange primary styling in Light theme and adapted the BidHero SVG logo (`B` fill and lightning cutout stroke) to the active theme.
+- Fixed custom `drafts_dir` path resolution across read, save, and delete operations.
+- Unified form control `font-family` inheritance and upright `-- No Env --` empty state styling.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added

@@ -286,7 +286,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bid-hero"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "http-client-core",
  "objc2",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "http-client-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
