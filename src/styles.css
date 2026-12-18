@@ -793,7 +793,7 @@ html, body, #app {
   padding: 6px 11px;
   font-size: 12.5px;
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 .btn { white-space: nowrap; }
 .btn:hover, .select:hover { border-color: var(--muted); }
@@ -1345,10 +1345,18 @@ kbd {
 .split-main {
   border-top-right-radius: 0 !important;
   border-bottom-right-radius: 0 !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.22) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.22);
 }
 .btn-secondary.split-main {
-  border-right: 1px solid var(--border) !important;
+  border-right: 1px solid var(--border);
+}
+.split-btn-group:hover > .btn-secondary,
+.split-btn-group:hover > .select {
+  border-color: var(--muted);
+}
+[data-theme="light"] .split-btn-group:hover > .btn-secondary,
+[data-theme="light"] .split-btn-group:hover > .select {
+  border-color: #94a3b8;
 }
 .split-arrow {
   border-top-left-radius: 0 !important;
