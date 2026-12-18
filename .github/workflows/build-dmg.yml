@@ -1,9 +1,11 @@
-name: Build Desktop Installers (macOS, Windows, Linux)
+name: CI & Release Builds
 
 on:
   push:
     branches: [main, master]
     tags: ["v*"]
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +16,41 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  test:
+    name: Test (Frontend & Rust Core)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run core unit tests
+        run: cargo test -p http-client-core
+
   build:
+    name: Build & Release (${{ matrix.artifact_name }})
+    needs: test
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -67,9 +103,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Run core unit tests
-        run: cargo test -p http-client-core
 
       - name: Build Tauri bundle
         run: npm run tauri build -- --bundles ${{ matrix.bundles }}
