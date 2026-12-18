@@ -83,6 +83,7 @@
 }
 
 * { box-sizing: border-box; }
+button, input, select, textarea { font-family: inherit; }
 
 html, body, #app {
   margin: 0;
@@ -684,7 +685,7 @@ html, body, #app {
   font-weight: 700;
 }
 
-.btn-send {
+.btn.btn-send {
   background: var(--accent);
   border: 1px solid var(--accent);
   color: #fff;
@@ -693,7 +694,10 @@ html, body, #app {
   border-radius: 6px;
   cursor: pointer;
 }
-.btn-send:hover { background: var(--accent-hover); }
+.btn.btn-send:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
 
 /* Builder Tabs */
 .builder-tabs {
@@ -1449,7 +1453,8 @@ kbd {
   font-size: 12.5px !important;
 }
 
-.split-arrow-select {
+.split-arrow-select,
+.split-arrow-trigger {
   border-top-left-radius: 0 !important;
   border-bottom-left-radius: 0 !important;
   border-left: none !important;
@@ -1462,6 +1467,33 @@ kbd {
   text-align: left;
   min-width: 125px;
   max-width: 185px;
+  gap: 6px;
+}
+.env-trigger {
+  min-width: 96px;
+  max-width: 150px;
+}
+.ctx-item.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+.collection-crumb.clickable {
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.collection-crumb.clickable:hover {
+  color: var(--accent);
+}
+.brand-b {
+  fill: var(--text);
+}
+.brand-bolt {
+  fill: #f59e0b;
+  stroke: var(--surface);
+}
+.ctx-item.ctx-muted,
+.env-trigger.is-empty #envTriggerLabel {
+  color: var(--muted);
 }
 .workspace-trigger span {
   overflow: hidden;

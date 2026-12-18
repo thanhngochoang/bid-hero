@@ -47,7 +47,15 @@ pub async fn run_collection_file(
     let started = Instant::now();
 
     for req in &parsed.requests {
-        match execute_request(Some(workspace_root), active_env, &chained_vars, req).await {
+        match execute_request(
+            Some(workspace_root),
+            active_env,
+            &chained_vars,
+            &parsed.collection_auth,
+            req,
+        )
+        .await
+        {
             Ok(res) => {
                 for (k, v) in &res.extracted_vars {
                     chained_vars.insert(k.clone(), v.clone());

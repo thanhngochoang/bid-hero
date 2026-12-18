@@ -14,8 +14,8 @@
         <div class="topbar-left">
           <div class="brand" title="BidHero">
             <svg width="19" height="19" viewBox="8 4 50 56" aria-hidden="true">
-              <path d="M13 11h22c8 0 13 4 13 10 0 4-2 7-6 9 5 2 8 6 8 11 0 7-6 12-15 12H13V11zm9 8v9h11c3 0 5-2 5-4.5S36 19 33 19H22zm0 17v9h12c4 0 6-2 6-4.5S38 36 34 36H22z" fill="#ecf2fc"/>
-              <polygon points="44,4 21,33 34,33 23,60 53,26 39,26" fill="#f59e0b" stroke="#161922" stroke-width="2.5" stroke-linejoin="round"/>
+              <path class="brand-b" d="M13 11h22c8 0 13 4 13 10 0 4-2 7-6 9 5 2 8 6 8 11 0 7-6 12-15 12H13V11zm9 8v9h11c3 0 5-2 5-4.5S36 19 33 19H22zm0 17v9h12c4 0 6-2 6-4.5S38 36 34 36H22z" />
+              <polygon class="brand-bolt" points="44,4 21,33 34,33 23,60 53,26 39,26" stroke-width="2.5" stroke-linejoin="round"/>
             </svg>
             <span class="brand-rest">idHero</span>
           </div>
@@ -39,9 +39,10 @@
         <div class="topbar-right">
           <div class="split-btn-group">
             <button id="editEnvBtn" class="btn btn-secondary split-main" type="button" title="Manage / Add Environments">+</button>
-            <select id="envSelect" class="select split-arrow-select" title="Active Environment">
-              <option value="">No Env</option>
-            </select>
+            <button id="envTrigger" class="select workspace-trigger env-trigger split-arrow-select is-empty" type="button" aria-haspopup="listbox" aria-expanded="false" title="Active Environment">
+              <span id="envTriggerLabel">-- No Env --</span>
+            </button>
+            <div id="envMenu" class="method-menu hidden" style="right:0;left:auto;min-width:165px;"></div>
           </div>
           <button id="openDocsBtn" class="btn btn-ghost topbar-secondary" title="Generate API Documentation">Docs</button>
           <button id="mockBtn" class="btn btn-ghost topbar-secondary" title="Local Mock Server">Mock</button>
@@ -104,11 +105,14 @@
                 <span id="activeCollectionLabel" class="collection-crumb">Collection</span>
                 <span class="crumb-sep">/</span>
                 <input id="reqNameInput" class="req-name-input" type="text" placeholder="Request name..." />
-                <span id="activeFileBadge" class="badge hidden"></span>
                 <span id="reqAuthorBadge" class="author-pill hidden"></span>
               </div>
               <div class="toolbar-actions">
-                <button id="saveFileBtn" class="btn btn-secondary">Save (⌘S)</button>
+                <div class="split-btn-group method-dropdown">
+                  <button id="saveFileBtn" class="btn btn-secondary split-main" type="button">Save (⌘S)</button>
+                  <button id="saveSplitTrigger" class="btn btn-secondary split-arrow" type="button" aria-haspopup="menu" aria-expanded="false" title="Move / Save options">▾</button>
+                  <div id="saveSplitMenu" class="method-menu hidden" style="right:0;left:auto;min-width:195px;"></div>
+                </div>
               </div>
             </div>
 
@@ -174,6 +178,7 @@
                   <label>Type</label>
                   <select id="authTypeSelect" class="select">
                     <option value="none">No Auth</option>
+                    <option value="inherit">Inherit from Collection</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="basic">Basic Auth</option>
                     <option value="apikey">API Key</option>
@@ -464,6 +469,59 @@
           </div>
         </div>
         <div id="mockRoutesList" class="git-changes-list"></div>
+      </div>
+    </div>
+
+    <!-- Collection Auth Modal -->
+    <div id="collectionAuthModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="collectionAuthTitle">Collection Auth</h3>
+          <button class="icon-btn close-modal" data-modal="collectionAuthModal">✕</button>
+        </div>
+        <div class="auth-row">
+          <label>Type</label>
+          <select id="colAuthTypeSelect" class="select">
+            <option value="none">No Auth</option>
+            <option value="bearer">Bearer Token</option>
+            <option value="basic">Basic Auth</option>
+            <option value="apikey">API Key</option>
+            <option value="oauth2">OAuth 2.0</option>
+            <option value="digest">Digest Auth</option>
+            <option value="awssigv4">AWS SigV4</option>
+          </select>
+        </div>
+        <div id="colAuthFields" class="auth-fields"></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost close-modal" data-modal="collectionAuthModal">Cancel</button>
+          <button id="saveColAuthBtn" class="btn btn-primary" type="button">Save Collection Auth</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Save Request to Collection Modal -->
+    <div id="saveTargetModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Save Request to Collection</h3>
+          <button class="icon-btn close-modal" data-modal="saveTargetModal">✕</button>
+        </div>
+        <div class="field-group">
+          <label>Request Name</label>
+          <input id="saveReqNameInput" class="input" type="text" placeholder="e.g. Get Users" />
+        </div>
+        <div class="field-group">
+          <label>Target Collection</label>
+          <select id="saveTargetSelect" class="select" style="max-width:none;width:100%"></select>
+        </div>
+        <div id="saveNewColGroup" class="field-group hidden">
+          <label>New Collection File Name</label>
+          <input id="saveNewColInput" class="input" type="text" placeholder="e.g. users or auth/tokens" />
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost close-modal" data-modal="saveTargetModal">Cancel</button>
+          <button id="confirmSaveTargetBtn" class="btn btn-primary" type="button">Save Request</button>
+        </div>
       </div>
     </div>
 

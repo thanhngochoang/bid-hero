@@ -25,6 +25,7 @@ import {
   serializeDocLocal,
 } from "./utils/format";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
+import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
 import { attachDragOrClick } from "./components/PanelResizer";
 import { showToast } from "./components/Toast";
@@ -112,16 +113,34 @@ const previewDocs: Record<string, ParsedHttpFile> = {
 
 let currentDoc: ParsedHttpFile = previewDocs["users.http"];
 
-const workspaceTrigger = $<HTMLButtonElement>("workspaceTrigger");
-const workspaceTriggerLabel = $<HTMLSpanElement>("workspaceTriggerLabel");
-const workspaceMenu = $<HTMLDivElement>("workspaceMenu");
-const envSelect = $<HTMLSelectElement>("envSelect");
+const workspaceDropdown = new Dropdown(
+  $<HTMLButtonElement>("workspaceTrigger"),
+  $<HTMLDivElement>("workspaceMenu"),
+  $<HTMLSpanElement>("workspaceTriggerLabel")
+);
+const envDropdown = new Dropdown(
+  $<HTMLButtonElement>("envTrigger"),
+  $<HTMLDivElement>("envMenu"),
+  $<HTMLSpanElement>("envTriggerLabel")
+);
+const importDropdown = new Dropdown(
+  $<HTMLButtonElement>("importSplitTrigger"),
+  $<HTMLDivElement>("importSplitMenu")
+);
+const moreToolsDropdown = new Dropdown(
+  $<HTMLButtonElement>("moreToolsBtn"),
+  $<HTMLDivElement>("moreToolsMenu")
+);
+const saveDropdown = new Dropdown(
+  $<HTMLButtonElement>("saveSplitTrigger"),
+  $<HTMLDivElement>("saveSplitMenu")
+);
+let activeEnvName = "";
 const collectionsTree = $<HTMLDivElement>("collectionsTree");
 const draftsTree = $<HTMLDivElement>("draftsTree");
 const sidebarFilter = $<HTMLInputElement>("sidebarFilter");
 
 const activeCollectionLabel = $<HTMLSpanElement>("activeCollectionLabel");
-const activeFileBadge = $<HTMLSpanElement>("activeFileBadge");
 const reqNameInput = $<HTMLInputElement>("reqNameInput");
 
 const methodDropdown = $<HTMLDivElement>("methodDropdown");
@@ -165,7 +184,7 @@ const varAutocomplete = $<HTMLDivElement>("varAutocomplete");
 
 function resolveVarsMap(): Record<string, string> {
   const out: Record<string, string> = {};
-  const activeEnv = envSelect.value;
+  const activeEnv = activeEnvName;
   if (activeEnv && loadedEnvs[activeEnv]) {
     for (const [k, v] of Object.entries(loadedEnvs[activeEnv])) {
       out[k] = typeof v === "string" ? v : JSON.stringify(v);
@@ -208,8 +227,12 @@ function updateRequestPreview() {
   urlPreviewTooltip.innerHTML = `<span class="url-preview-label">Resolved URL</span>${escaped}`;
 
   // Update Right Panel "Request" tab preview
+  const previewHeaders =
+    req.inherit_auth && currentDoc.collection_auth && currentDoc.collection_auth.length > 0
+      ? [...stripAuthHeaders(req.headers), ...currentDoc.collection_auth]
+      : req.headers;
   const lines: string[] = [`${req.method} ${resolvedUrl}`];
-  for (const [k, v] of req.headers) {
+  for (const [k, v] of previewHeaders) {
     lines.push(`${interpolateText(k, vars)}: ${interpolateText(v, vars)}`);
   }
   if (req.body && req.body.trim()) {
@@ -556,7 +579,7 @@ async function openRawModalForNode(node: CollectionNode) {
   let raw = "";
   if (isTauri() && activeWorkspace) {
     raw = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
   } else {
     raw = serializeDocLocal(previewDocs[node.file_path] ?? currentDoc);
@@ -569,16 +592,16 @@ async function openRawModalForNode(node: CollectionNode) {
 async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
   if (isTauri() && activeWorkspace) {
     const content = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
     const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
     doc.requests.splice(reqIndex, 1);
     if (node.is_draft && doc.requests.length === 0) {
-      await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+      await invoke("delete_http_file", { path: resolveFilePath(node.file_path) });
     } else {
       const updated = await invoke<string>("serialize_http_content", { parsed: doc });
       await invoke("save_http_file", {
-        path: `${activeWorkspace}/${node.file_path}`,
+        path: resolveFilePath(node.file_path),
         content: updated,
       });
     }
@@ -595,7 +618,7 @@ async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
 async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
   if (isTauri() && activeWorkspace) {
     const content = await invoke<string>("read_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
     });
     const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
     const orig = doc.requests[reqIndex];
@@ -603,7 +626,7 @@ async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
     doc.requests.push({ ...orig, index: doc.requests.length, name: `${orig.name} (copy)` });
     const updated = await invoke<string>("serialize_http_content", { parsed: doc });
     await invoke("save_http_file", {
-      path: `${activeWorkspace}/${node.file_path}`,
+      path: resolveFilePath(node.file_path),
       content: updated,
     });
   } else {
@@ -645,43 +668,83 @@ function renderKVTable(
   );
 }
 
-function renderAuthPanel(req: ParsedRequest) {
+function stripAuthHeaders(headers: [string, string][]): [string, string][] {
+  return headers.filter(([k]) => {
+    const lk = k.toLowerCase();
+    return (
+      lk !== "authorization" &&
+      lk !== "x-api-key" &&
+      !lk.startsWith("x-auth-") &&
+      !lk.startsWith("x-oauth2-") &&
+      !lk.startsWith("x-digest-") &&
+      !lk.startsWith("x-aws-")
+    );
+  });
+}
+
+function detectAuthMode(headers: [string, string][]): string {
   const getH = (name: string) =>
-    req.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
-  const authHeader = req.headers.find(([k]) => k.toLowerCase() === "authorization");
-  const apiKeyHeader = req.headers.find(([k]) => k.toLowerCase() === "x-api-key");
+    headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
+  const authHeader = headers.find(([k]) => k.toLowerCase() === "authorization");
+  const apiKeyHeader = headers.find(([k]) => k.toLowerCase() === "x-api-key");
   const xAuthType = getH("x-auth-type").toLowerCase();
 
-  let mode = "none";
-  if (xAuthType === "oauth2") mode = "oauth2";
-  else if (xAuthType === "digest") mode = "digest";
-  else if (xAuthType === "aws-sigv4") mode = "awssigv4";
-  else if (authHeader) {
-    if (authHeader[1].startsWith("Bearer ")) mode = "bearer";
-    else if (authHeader[1].startsWith("Basic ")) mode = "basic";
-  } else if (apiKeyHeader) {
-    mode = "apikey";
+  if (xAuthType === "oauth2") return "oauth2";
+  if (xAuthType === "digest") return "digest";
+  if (xAuthType === "aws-sigv4") return "awssigv4";
+  if (authHeader) {
+    if (authHeader[1].startsWith("Bearer ")) return "bearer";
+    if (authHeader[1].startsWith("Basic ")) return "basic";
   }
+  if (apiKeyHeader) return "apikey";
+  return "none";
+}
 
-  authTypeSelect.value = mode;
-  authFields.innerHTML = "";
+function initAuthHeadersForMode(headers: [string, string][], mode: string): [string, string][] {
+  const next = stripAuthHeaders(headers);
+  if (mode === "bearer") next.push(["Authorization", "Bearer "]);
+  else if (mode === "basic") next.push(["Authorization", "Basic Og=="]);
+  else if (mode === "apikey") next.push(["X-API-Key", ""]);
+  else if (mode === "oauth2") next.push(["X-Auth-Type", "OAuth2"]);
+  else if (mode === "digest") next.push(["X-Auth-Type", "Digest"]);
+  else if (mode === "awssigv4") {
+    next.push(["X-Auth-Type", "AWS-SigV4"]);
+    next.push(["X-Aws-Region", "us-east-1"]);
+    next.push(["X-Aws-Service", "execute-api"]);
+  }
+  return next;
+}
 
+function renderAuthFieldsInto(
+  container: HTMLElement,
+  headersRef: () => [string, string][],
+  mode: string,
+  onHeadersUpdated: (next: [string, string][]) => void,
+  idPrefix: string
+) {
+  const headers = headersRef();
+  const getH = (name: string) =>
+    headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
+  const authHeader = headers.find(([k]) => k.toLowerCase() === "authorization");
+  const apiKeyHeader = headers.find(([k]) => k.toLowerCase() === "x-api-key");
+
+  container.innerHTML = "";
   const setHeader = (key: string, val: string) => {
-    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== key.toLowerCase());
-    if (val) req.headers.push([key, val]);
-    renderHeadersCount(req);
-    updateRequestPreview();
+    const next = headersRef().filter(([k]) => k.toLowerCase() !== key.toLowerCase());
+    if (val) next.push([key, val]);
+    onHeadersUpdated(next);
   };
   const esc = (s: string) => s.replace(/"/g, "&quot;");
+  const pid = (name: string) => `${idPrefix}_${name}`;
 
   if (mode === "bearer") {
     const token = authHeader ? authHeader[1].slice(7) : "";
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Bearer Token</label>
-        <input id="bearerInput" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
+        <input id="${pid("bearerInput")}" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
       </div>`;
-    $<HTMLInputElement>("bearerInput").oninput = (e) => {
+    $<HTMLInputElement>(pid("bearerInput")).oninput = (e) => {
       const val = (e.target as HTMLInputElement).value;
       setHeader("Authorization", val ? `Bearer ${val}` : "");
     };
@@ -698,30 +761,30 @@ function renderAuthPanel(req: ParsedRequest) {
         // ignore
       }
     }
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Username</label>
-        <input id="basicUser" class="kv-input" type="text" value="${esc(user)}" />
+        <input id="${pid("basicUser")}" class="kv-input" type="text" value="${esc(user)}" />
       </div>
       <div class="field-group">
         <label>Password</label>
-        <input id="basicPass" class="kv-input" type="password" value="${esc(pass)}" />
+        <input id="${pid("basicPass")}" class="kv-input" type="password" value="${esc(pass)}" />
       </div>`;
     const updateBasic = () => {
-      const u = $<HTMLInputElement>("basicUser").value;
-      const p = $<HTMLInputElement>("basicPass").value;
+      const u = $<HTMLInputElement>(pid("basicUser")).value;
+      const p = $<HTMLInputElement>(pid("basicPass")).value;
       setHeader("Authorization", u || p ? `Basic ${btoa(`${u}:${p}`)}` : "");
     };
-    $<HTMLInputElement>("basicUser").oninput = updateBasic;
-    $<HTMLInputElement>("basicPass").oninput = updateBasic;
+    $<HTMLInputElement>(pid("basicUser")).oninput = updateBasic;
+    $<HTMLInputElement>(pid("basicPass")).oninput = updateBasic;
   } else if (mode === "apikey") {
     const val = apiKeyHeader ? apiKeyHeader[1] : "";
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>X-API-Key</label>
-        <input id="apiKeyInput" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
+        <input id="${pid("apiKeyInput")}" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
       </div>`;
-    $<HTMLInputElement>("apiKeyInput").oninput = (e) => {
+    $<HTMLInputElement>(pid("apiKeyInput")).oninput = (e) => {
       setHeader("X-API-Key", (e.target as HTMLInputElement).value);
     };
   } else if (mode === "oauth2") {
@@ -732,54 +795,54 @@ function renderAuthPanel(req: ParsedRequest) {
     const scope = getH("x-oauth2-scope");
     const accessToken = getH("x-oauth2-access-token");
 
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Auth URL (for PKCE Browser Login)</label>
-        <input id="oaAuthUrl" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
+        <input id="${pid("oaAuthUrl")}" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
       </div>
       <div class="field-group">
         <label>Token URL</label>
-        <input id="oaTokenUrl" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
+        <input id="${pid("oaTokenUrl")}" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
       </div>
       <div class="field-group">
         <label>Client ID</label>
-        <input id="oaClientId" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
+        <input id="${pid("oaClientId")}" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
       </div>
       <div class="field-group">
         <label>Client Secret (Client Credentials)</label>
-        <input id="oaClientSecret" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
+        <input id="${pid("oaClientSecret")}" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
       </div>
       <div class="field-group">
         <label>Scope</label>
-        <input id="oaScope" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
+        <input id="${pid("oaScope")}" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
       </div>
       <div class="field-group">
         <label>Access Token (auto-filled or cached)</label>
-        <input id="oaAccessToken" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
+        <input id="${pid("oaAccessToken")}" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
       </div>
       <div class="modal-actions" style="justify-content:flex-start;margin-top:4px">
-        <button id="oaFetchBtn" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
-        <button id="oaPkceBtn" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
+        <button id="${pid("oaFetchBtn")}" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
+        <button id="${pid("oaPkceBtn")}" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
       </div>`;
 
-    $<HTMLInputElement>("oaAuthUrl").oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaTokenUrl").oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaClientId").oninput = (e) => setHeader("X-OAuth2-Client-Id", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaClientSecret").oninput = (e) => setHeader("X-OAuth2-Client-Secret", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaScope").oninput = (e) => setHeader("X-OAuth2-Scope", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaAccessToken").oninput = (e) => setHeader("X-OAuth2-Access-Token", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaAuthUrl")).oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaTokenUrl")).oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaClientId")).oninput = (e) => setHeader("X-OAuth2-Client-Id", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaClientSecret")).oninput = (e) => setHeader("X-OAuth2-Client-Secret", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaScope")).oninput = (e) => setHeader("X-OAuth2-Scope", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaAccessToken")).oninput = (e) => setHeader("X-OAuth2-Access-Token", (e.target as HTMLInputElement).value);
 
-    $("oaFetchBtn").onclick = async () => {
+    $(pid("oaFetchBtn")).onclick = async () => {
       if (!isTauri()) return showToast("Run desktop app to fetch OAuth2 token");
       try {
         const vars = resolveVarsMap();
         const tok = await invoke<string>("oauth2_fetch_token", {
-          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
-          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
-          clientSecret: interpolateText($<HTMLInputElement>("oaClientSecret").value, vars),
-          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+          tokenUrl: interpolateText($<HTMLInputElement>(pid("oaTokenUrl")).value, vars),
+          clientId: interpolateText($<HTMLInputElement>(pid("oaClientId")).value, vars),
+          clientSecret: interpolateText($<HTMLInputElement>(pid("oaClientSecret")).value, vars),
+          scope: interpolateText($<HTMLInputElement>(pid("oaScope")).value, vars) || null,
         });
-        $<HTMLInputElement>("oaAccessToken").value = tok;
+        $<HTMLInputElement>(pid("oaAccessToken")).value = tok;
         setHeader("X-OAuth2-Access-Token", tok);
         showToast("OAuth2 token acquired");
       } catch (e) {
@@ -787,17 +850,17 @@ function renderAuthPanel(req: ParsedRequest) {
       }
     };
 
-    $("oaPkceBtn").onclick = async () => {
+    $(pid("oaPkceBtn")).onclick = async () => {
       if (!isTauri()) return showToast("Run desktop app for PKCE browser login");
       try {
         const vars = resolveVarsMap();
         const tok = await invoke<string>("oauth2_pkce_authorize", {
-          authUrl: interpolateText($<HTMLInputElement>("oaAuthUrl").value, vars),
-          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
-          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
-          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+          authUrl: interpolateText($<HTMLInputElement>(pid("oaAuthUrl")).value, vars),
+          tokenUrl: interpolateText($<HTMLInputElement>(pid("oaTokenUrl")).value, vars),
+          clientId: interpolateText($<HTMLInputElement>(pid("oaClientId")).value, vars),
+          scope: interpolateText($<HTMLInputElement>(pid("oaScope")).value, vars) || null,
         });
-        $<HTMLInputElement>("oaAccessToken").value = tok;
+        $<HTMLInputElement>(pid("oaAccessToken")).value = tok;
         setHeader("X-OAuth2-Access-Token", tok);
         showToast("PKCE authorization complete");
       } catch (e) {
@@ -807,17 +870,17 @@ function renderAuthPanel(req: ParsedRequest) {
   } else if (mode === "digest") {
     const user = getH("x-digest-username");
     const pass = getH("x-digest-password");
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Digest Username</label>
-        <input id="digUser" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
+        <input id="${pid("digUser")}" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
       </div>
       <div class="field-group">
         <label>Digest Password</label>
-        <input id="digPass" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
+        <input id="${pid("digPass")}" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
       </div>`;
-    $<HTMLInputElement>("digUser").oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("digPass").oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("digUser")).oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("digPass")).oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
   } else if (mode === "awssigv4") {
     const accessKey = getH("x-aws-access-key");
     const secretKey = getH("x-aws-secret-key");
@@ -825,36 +888,147 @@ function renderAuthPanel(req: ParsedRequest) {
     const service = getH("x-aws-service") || "execute-api";
     const sessionToken = getH("x-aws-session-token");
 
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Access Key ID</label>
-        <input id="awsKey" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
+        <input id="${pid("awsKey")}" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
       </div>
       <div class="field-group">
         <label>Secret Access Key</label>
-        <input id="awsSecret" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
+        <input id="${pid("awsSecret")}" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
       </div>
       <div class="field-group">
         <label>AWS Region</label>
-        <input id="awsRegion" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
+        <input id="${pid("awsRegion")}" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
       </div>
       <div class="field-group">
         <label>Service Name</label>
-        <input id="awsService" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
+        <input id="${pid("awsService")}" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
       </div>
       <div class="field-group">
         <label>Session Token (optional)</label>
-        <input id="awsToken" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
+        <input id="${pid("awsToken")}" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
       </div>`;
-    $<HTMLInputElement>("awsKey").oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsSecret").oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsRegion").oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsService").oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsToken").oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsKey")).oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsSecret")).oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsRegion")).oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsService")).oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsToken")).oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
   } else {
-    authFields.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
+    container.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
   }
 }
+
+function renderAuthPanel(req: ParsedRequest) {
+  if (req.inherit_auth) {
+    authTypeSelect.value = "inherit";
+    const colAuth = currentDoc.collection_auth ?? [];
+    const colMode = detectAuthMode(colAuth);
+    const labelMap: Record<string, string> = {
+      none: "No Auth configured on this collection yet.",
+      bearer: "Bearer Token",
+      basic: "Basic Auth",
+      apikey: "API Key",
+      oauth2: "OAuth 2.0",
+      digest: "Digest Auth",
+      awssigv4: "AWS SigV4",
+    };
+    const statusText =
+      colMode === "none"
+        ? labelMap.none
+        : `Inheriting <b>${labelMap[colMode] || colMode}</b> from collection.`;
+    authFields.innerHTML = `
+      <div class="runner-summary" style="justify-content:space-between">
+        <span>${statusText}</span>
+        <button id="openColAuthFromReqBtn" class="btn btn-secondary btn-xs" type="button">Configure Collection Auth</button>
+      </div>`;
+    $("openColAuthFromReqBtn").onclick = () => {
+      if (activeNode) openCollectionAuthModal(activeNode);
+      else showToast("Select a collection first");
+    };
+    return;
+  }
+
+  const mode = detectAuthMode(req.headers);
+  authTypeSelect.value = mode;
+  renderAuthFieldsInto(
+    authFields,
+    () => req.headers,
+    mode,
+    (next) => {
+      req.headers = next;
+      renderHeadersCount(req);
+      updateRequestPreview();
+    },
+    "req"
+  );
+}
+
+let colAuthTargetNode: CollectionNode | null = null;
+let colAuthDoc: ParsedHttpFile | null = null;
+let colAuthDraftHeaders: [string, string][] = [];
+
+async function openCollectionAuthModal(node: CollectionNode) {
+  colAuthTargetNode = node;
+  $("collectionAuthTitle").textContent = `Collection Auth — ${node.display_name}`;
+  if (activeNode && activeNode.file_path === node.file_path) {
+    colAuthDoc = currentDoc;
+  } else if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+    colAuthDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+  } else {
+    colAuthDoc = previewDocs[node.file_path] || currentDoc;
+  }
+  colAuthDraftHeaders = [...(colAuthDoc.collection_auth ?? [])];
+  const sel = $<HTMLSelectElement>("colAuthTypeSelect");
+  const mode = detectAuthMode(colAuthDraftHeaders);
+  sel.value = mode;
+  renderAuthFieldsInto(
+    $("colAuthFields"),
+    () => colAuthDraftHeaders,
+    mode,
+    (next) => {
+      colAuthDraftHeaders = next;
+    },
+    "col"
+  );
+  $("collectionAuthModal").classList.remove("hidden");
+}
+
+$<HTMLSelectElement>("colAuthTypeSelect").onchange = () => {
+  const mode = $<HTMLSelectElement>("colAuthTypeSelect").value;
+  colAuthDraftHeaders = initAuthHeadersForMode(colAuthDraftHeaders, mode);
+  renderAuthFieldsInto(
+    $("colAuthFields"),
+    () => colAuthDraftHeaders,
+    mode,
+    (next) => {
+      colAuthDraftHeaders = next;
+    },
+    "col"
+  );
+};
+
+$("saveColAuthBtn").onclick = async () => {
+  if (!colAuthDoc || !colAuthTargetNode) return;
+  colAuthDoc.collection_auth = colAuthDraftHeaders;
+  if (isTauri() && activeWorkspace) {
+    const updated = await invoke<string>("serialize_http_content", { parsed: colAuthDoc });
+    await invoke("save_http_file", {
+      path: `${activeWorkspace}/${colAuthTargetNode.file_path}`,
+      content: updated,
+    });
+  }
+  if (activeNode && activeNode.file_path === colAuthTargetNode.file_path) {
+    currentDoc.collection_auth = colAuthDraftHeaders;
+    renderAuthPanel(getActiveReq());
+    updateRequestPreview();
+  }
+  $("collectionAuthModal").classList.add("hidden");
+  showToast("Collection Auth saved");
+};
 
 function renderHeadersCount(req: ParsedRequest) {
   $("headersCount").textContent = req.headers.length ? `(${req.headers.length})` : "";
@@ -1038,6 +1212,7 @@ function renderSidebarTree() {
       const items: HTMLElement[] = [
         makeCtxBtn("▶ Run Collection", () => runCollectionModal(node)),
         makeCtxBtn("+ New Request", () => addRequestToCollection(node)),
+        makeCtxBtn("🔑 Collection Auth", () => openCollectionAuthModal(node)),
         makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
         makeCtxSep(),
         makeCtxBtn("Export Collection (.bid)", () =>
@@ -1159,30 +1334,13 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
   row.oncontextmenu = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const targetCols = treeNodes.filter((n) => !n.is_draft && n.file_path !== node.file_path);
     const items: HTMLElement[] = [
       makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
-      makeCtxBtn("+ Add Variant", () => addVariantToRequest(node, req.index)),
+      makeCtxBtn("Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("Duplicate", () => duplicateRequestInNode(node, req.index)),
+      makeCtxSep(),
+      makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true),
     ];
-    if (targetCols.length > 0) {
-      items.push(makeCtxSep());
-      const lbl = document.createElement("div");
-      lbl.className = "ctx-label";
-      lbl.textContent = "Move to Collection";
-      items.push(lbl);
-      for (const tgt of targetCols) {
-        items.push(
-          makeCtxBtn(`→ ${tgt.display_name}`, () =>
-            handleMoveRequest(node.file_path, req.index, tgt.file_path, node.is_draft)
-          )
-        );
-      }
-    }
-    items.push(makeCtxSep());
-    items.push(
-      makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true)
-    );
     showContextMenu(e.clientX, e.clientY, items);
   };
 
@@ -1206,7 +1364,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
     del.onclick = async (e) => {
       e.stopPropagation();
       if (isTauri() && activeWorkspace) {
-        await invoke("delete_http_file", { path: `${activeWorkspace}/${node.file_path}` });
+        await invoke("delete_http_file", { path: resolveFilePath(node.file_path) });
       } else {
         delete previewDocs[node.file_path];
       }
@@ -1234,9 +1392,11 @@ async function handleMoveRequest(
     });
   } else {
     const src = previewDocs[sourceFile];
-    const tgt = previewDocs[targetFile];
-    if (!src || !tgt) return;
+    if (!src) return;
+    const tgt = previewDocs[targetFile] || { file_vars: {}, collection_auth: [], requests: [] };
+    previewDocs[targetFile] = tgt;
     const [moved] = src.requests.splice(requestIndex, 1);
+    if (!moved) return;
     tgt.requests.push(moved);
     if (isSourceDraft && src.requests.length === 0) {
       delete previewDocs[sourceFile];
@@ -1302,55 +1462,83 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
     currentDoc = previewDocs[node.file_path];
   }
 
-  activeFileBadge.classList.toggle("hidden", !node.is_draft);
-  if (node.is_draft) {
-    activeFileBadge.textContent = "DRAFT";
-    activeFileBadge.className = "badge badge-draft";
-  }
-
   const reqMeta = node.requests[reqIndex];
-  if (reqMeta?.author) {
+  if (reqMeta?.author && !node.is_draft) {
     const timePart = reqMeta.updated_at ? ` · ${reqMeta.updated_at}` : "";
     reqAuthorBadge.innerHTML = `${avatarHtml(reqMeta.author, reqMeta.author_email)}<span>${reqMeta.author}${timePart}</span>`;
     reqAuthorBadge.classList.remove("hidden");
   } else {
     reqAuthorBadge.classList.add("hidden");
   }
+  activeCollectionLabel.classList.add("clickable");
+  activeCollectionLabel.title = node.is_draft
+    ? "Draft — click to move to a Collection"
+    : "Click to move request to another Collection";
+  renderSaveMenu();
 
   renderVisualBuilder();
   renderSidebarTree();
 }
 
+function renderEnvDropdown(names: string[], preferred?: string) {
+  if (preferred === "") {
+    activeEnvName = "";
+  } else if (preferred !== undefined) {
+    activeEnvName = names.includes(preferred) ? preferred : names[0] || "";
+  } else if (activeEnvName && !names.includes(activeEnvName)) {
+    activeEnvName = names[0] || "";
+  } else if (!activeEnvName && names.length > 0 && preferred === undefined) {
+    activeEnvName = names.includes("dev") ? "dev" : names[0];
+  }
+  envDropdown.setLabel(activeEnvName || "-- No Env --");
+  $("envTrigger").classList.toggle("is-empty", activeEnvName === "");
+
+  const selectEnv = (name: string) => {
+    activeEnvName = name;
+    renderEnvDropdown(names, name);
+    updateRequestPreview();
+    if (acTarget) renderVarAutocomplete(acTarget);
+  };
+
+  envDropdown.setOptions([
+    {
+      value: "",
+      label: "-- No Env --",
+      active: activeEnvName === "",
+      className: "ctx-muted",
+      onSelect: () => selectEnv(""),
+    },
+    ...names.map((n) => ({
+      value: n,
+      label: n,
+      active: activeEnvName === n,
+      onSelect: () => selectEnv(n),
+    })),
+  ]);
+}
+
 function renderWorkspaceDropdown() {
-  workspaceMenu.innerHTML = "";
   if (workspaces.length === 0) {
-    workspaceTriggerLabel.textContent = "No Workspace";
-    const empty = document.createElement("div");
-    empty.className = "empty-hint";
-    empty.textContent = "Click + to add a workspace";
-    workspaceMenu.appendChild(empty);
+    workspaceDropdown.setLabel("No Workspace");
+    workspaceDropdown.setOptions([], "Click + to add a workspace");
     return;
   }
 
   const current = workspaces.find((w) => w.path === activeWorkspace) ?? workspaces[0];
-  workspaceTriggerLabel.textContent = current.name;
-
-  for (const ws of workspaces) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "ctx-item";
-    item.innerHTML = `<span>${ws.name}</span>${ws.path === activeWorkspace ? '<span style="color:var(--accent)">✓</span>' : ""}`;
-    item.onclick = async (e) => {
-      e.stopPropagation();
-      workspaceMenu.classList.add("hidden");
-      workspaceTrigger.setAttribute("aria-expanded", "false");
-      activeWorkspace = ws.path;
-      activeNode = null;
-      renderWorkspaceDropdown();
-      await loadWorkspaceContents();
-    };
-    workspaceMenu.appendChild(item);
-  }
+  workspaceDropdown.setLabel(current.name);
+  workspaceDropdown.setOptions(
+    workspaces.map((ws) => ({
+      value: ws.path,
+      label: ws.path === activeWorkspace ? `${ws.name} ✓` : ws.name,
+      active: ws.path === activeWorkspace,
+      onSelect: async () => {
+        activeWorkspace = ws.path;
+        activeNode = null;
+        renderWorkspaceDropdown();
+        await loadWorkspaceContents();
+      },
+    }))
+  );
 }
 
 async function openAddWorkspace() {
@@ -1370,14 +1558,7 @@ async function refreshWorkspaces() {
   if (!isTauri()) {
     renderWorkspaceDropdown();
     renderGitBadge();
-    envSelect.innerHTML = `<option value="">No Env</option>`;
-    for (const n of Object.keys(loadedEnvs).sort()) {
-      const opt = document.createElement("option");
-      opt.value = n;
-      opt.textContent = n;
-      envSelect.appendChild(opt);
-    }
-    if (loadedEnvs["dev"]) envSelect.value = "dev";
+    renderEnvDropdown(Object.keys(loadedEnvs).sort(), loadedEnvs["dev"] ? "dev" : undefined);
     treeNodes = buildPreviewTree();
     if (treeNodes.length > 0) await selectRequest(treeNodes[0], 0);
     return;
@@ -1487,26 +1668,155 @@ async function loadWorkspaceContents() {
     }
   );
   loadedEnvs = envs.merged || {};
-
-  const prevEnv = envSelect.value;
-  envSelect.innerHTML = `<option value="">No Env</option>`;
-  for (const name of envs.names) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    envSelect.appendChild(opt);
-  }
-  if (envs.names.includes(prevEnv)) envSelect.value = prevEnv;
-  else if (envs.names.length > 0 && !prevEnv) envSelect.value = envs.names[0];
+  renderEnvDropdown(envs.names, activeEnvName || envs.names[0] || "");
   renderSidebarTree();
+  if (!activeNode && treeNodes.length > 0 && treeNodes[0].requests.length > 0) {
+    await selectRequest(treeNodes[0], 0);
+  }
 }
 
+let pendingMoveSource: { node: CollectionNode; reqIndex: number } | null = null;
+
+function openSaveTargetModal(moveFrom?: { node: CollectionNode; reqIndex: number }) {
+  pendingMoveSource = moveFrom ?? null;
+  const req = moveFrom
+    ? moveFrom.node.requests[moveFrom.reqIndex] || getActiveReq()
+    : getActiveReq();
+  $<HTMLInputElement>("saveReqNameInput").value = req.name || `${req.method} ${req.url}`;
+  const sel = $<HTMLSelectElement>("saveTargetSelect");
+  sel.innerHTML = "";
+
+  const cols = treeNodes.filter(
+    (n) => !n.is_draft && (!moveFrom || n.file_path !== moveFrom.node.file_path)
+  );
+  for (const col of cols) {
+    const opt = document.createElement("option");
+    opt.value = col.file_path;
+    opt.textContent = `📁 ${col.display_name} (${col.file_path})`;
+    sel.appendChild(opt);
+  }
+  const newOpt = document.createElement("option");
+  newOpt.value = "__new__";
+  newOpt.textContent = "+ Create new collection...";
+  sel.appendChild(newOpt);
+
+  if (!moveFrom) {
+    const draftOpt = document.createElement("option");
+    draftOpt.value = "__draft__";
+    draftOpt.textContent = "📝 Save as Draft (*.http.tmp)";
+    sel.appendChild(draftOpt);
+  }
+
+  sel.value = cols.length > 0 ? cols[0].file_path : "__new__";
+  $("saveNewColGroup").classList.toggle("hidden", sel.value !== "__new__");
+  $<HTMLInputElement>("saveNewColInput").value = "";
+  $("saveTargetModal").classList.remove("hidden");
+}
+
+$<HTMLSelectElement>("saveTargetSelect").onchange = () => {
+  const val = $<HTMLSelectElement>("saveTargetSelect").value;
+  $("saveNewColGroup").classList.toggle("hidden", val !== "__new__");
+};
+
+$("confirmSaveTargetBtn").onclick = async () => {
+  const target = $<HTMLSelectElement>("saveTargetSelect").value;
+
+  if (pendingMoveSource) {
+    const src = pendingMoveSource;
+    let relPath = target;
+    if (target === "__new__") {
+      const raw = $<HTMLInputElement>("saveNewColInput").value.trim();
+      if (!raw) return showToast("Enter a collection name");
+      relPath = raw.endsWith(".http") ? raw : `${raw}.http`;
+      if (isTauri() && activeWorkspace) {
+        await invoke("save_http_file", { path: resolveFilePath(relPath), content: "" });
+      } else {
+        previewDocs[relPath] = { file_vars: {}, collection_auth: [], requests: [] };
+      }
+    }
+    pendingMoveSource = null;
+    await handleMoveRequest(src.node.file_path, src.reqIndex, relPath, src.node.is_draft);
+    $("saveTargetModal").classList.add("hidden");
+    return;
+  }
+
+  const req = getActiveReq();
+  const reqName = $<HTMLInputElement>("saveReqNameInput").value.trim() || `${req.method} ${req.url}`;
+  req.name = reqName;
+  reqNameInput.value = reqName;
+
+  if (target === "__draft__") {
+    const draftName = reqName.toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || `draft-${Math.floor(Date.now() / 1000)}`;
+    if (isTauri() && activeWorkspace) {
+      const content = await invoke<string>("serialize_http_content", {
+        parsed: { file_vars: currentDoc.file_vars, collection_auth: [], requests: [req] },
+      });
+      const fullPath = await invoke<string>("save_draft", {
+        workspacePath: activeWorkspace,
+        name: draftName,
+        content,
+      });
+      await loadWorkspaceContents();
+      const created = treeNodes.find((n) => n.is_draft && fullPath.endsWith(n.file_path));
+      if (created) await selectRequest(created, 0);
+    } else {
+      const rel = `${draftName}.http.tmp`;
+      previewDocs[rel] = { file_vars: {}, collection_auth: [], requests: [{ ...req, index: 0 }] };
+      await loadWorkspaceContents();
+      const created = treeNodes.find((n) => n.file_path === rel);
+      if (created) await selectRequest(created, 0);
+    }
+    $("saveTargetModal").classList.add("hidden");
+    return showToast("Saved to Drafts");
+  }
+
+  let relPath = target;
+  if (target === "__new__") {
+    const raw = $<HTMLInputElement>("saveNewColInput").value.trim();
+    if (!raw) return showToast("Enter a collection name");
+    relPath = raw.endsWith(".http") ? raw : `${raw}.http`;
+  }
+
+  if (isTauri() && activeWorkspace) {
+    let targetDoc: ParsedHttpFile = { file_vars: {}, collection_auth: [], requests: [] };
+    if (target !== "__new__") {
+      const existing = await invoke<string>("read_http_file", { path: resolveFilePath(relPath) });
+      targetDoc = await invoke<ParsedHttpFile>("parse_http_content", { content: existing });
+    }
+    const newIndex = targetDoc.requests.length;
+    targetDoc.requests.push({ ...req, index: newIndex });
+    const serialized = await invoke<string>("serialize_http_content", { parsed: targetDoc });
+    await invoke("save_http_file", { path: resolveFilePath(relPath), content: serialized });
+    await loadWorkspaceContents();
+    const savedNode = treeNodes.find((n) => n.file_path === relPath);
+    if (savedNode) await selectRequest(savedNode, newIndex);
+  } else {
+    const targetDoc = previewDocs[relPath] || { file_vars: {}, collection_auth: [], requests: [] };
+    const newIndex = targetDoc.requests.length;
+    targetDoc.requests.push({ ...req, index: newIndex });
+    previewDocs[relPath] = targetDoc;
+    await loadWorkspaceContents();
+    const savedNode = treeNodes.find((n) => n.file_path === relPath);
+    if (savedNode) await selectRequest(savedNode, newIndex);
+  }
+
+  $("saveTargetModal").classList.add("hidden");
+  showToast(`Saved to ${relPath}`);
+};
+
 async function saveCurrentCollection() {
+  if (isTauri() && !activeWorkspace) {
+    showToast("Add or open a workspace first");
+    return openAddWorkspace();
+  }
+  if (!activeNode) {
+    openSaveTargetModal();
+    return;
+  }
   if (!isTauri()) {
     renderSidebarTree();
     return showToast("Saved (preview)");
   }
-  if (!activeWorkspace || !activeNode) return showToast("Select a collection or draft first");
 
   const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
   await invoke("save_http_file", {
@@ -1546,7 +1856,7 @@ async function sendActiveRequest() {
     const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
     const res = await invoke<ExecutionResult>("execute_http_request", {
       workspacePath: activeWorkspace,
-      activeEnv: envSelect.value || null,
+      activeEnv: activeEnvName || null,
       content,
       requestIndex: activeRequestIndex,
     });
@@ -1623,12 +1933,8 @@ document.querySelectorAll(".method-option").forEach((opt) => {
 
 window.addEventListener("click", () => {
   methodMenu.classList.add("hidden");
-  workspaceMenu.classList.add("hidden");
-  $("importSplitMenu").classList.add("hidden");
-  $("moreToolsMenu").classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
-  workspaceTrigger.setAttribute("aria-expanded", "false");
-  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  Dropdown.closeAll();
   hideContextMenu();
   hideVarAutocomplete();
 });
@@ -1676,34 +1982,16 @@ urlInput.addEventListener("mousemove", (e) => {
 urlInput.addEventListener("mouseleave", hideUrlTooltip);
 urlInput.addEventListener("focus", () => showUrlTooltip());
 urlInput.addEventListener("blur", hideUrlTooltip);
-envSelect.onchange = () => {
-  updateRequestPreview();
-  if (acTarget) renderVarAutocomplete(acTarget);
-};
 
 authTypeSelect.onchange = () => {
   const req = getActiveReq();
-  req.headers = req.headers.filter(([k]) => {
-    const lk = k.toLowerCase();
-    return (
-      lk !== "authorization" &&
-      lk !== "x-api-key" &&
-      !lk.startsWith("x-auth-") &&
-      !lk.startsWith("x-oauth2-") &&
-      !lk.startsWith("x-digest-") &&
-      !lk.startsWith("x-aws-")
-    );
-  });
   const mode = authTypeSelect.value;
-  if (mode === "bearer") req.headers.push(["Authorization", "Bearer "]);
-  else if (mode === "basic") req.headers.push(["Authorization", "Basic Og=="]);
-  else if (mode === "apikey") req.headers.push(["X-API-Key", ""]);
-  else if (mode === "oauth2") req.headers.push(["X-Auth-Type", "OAuth2"]);
-  else if (mode === "digest") req.headers.push(["X-Auth-Type", "Digest"]);
-  else if (mode === "awssigv4") {
-    req.headers.push(["X-Auth-Type", "AWS-SigV4"]);
-    req.headers.push(["X-Aws-Region", "us-east-1"]);
-    req.headers.push(["X-Aws-Service", "execute-api"]);
+  if (mode === "inherit") {
+    req.inherit_auth = true;
+    req.headers = stripAuthHeaders(req.headers);
+  } else {
+    req.inherit_auth = false;
+    req.headers = initAuthHeadersForMode(req.headers, mode);
   }
   renderAuthPanel(req);
   renderHeadersCount(req);
@@ -1831,12 +2119,6 @@ document.querySelectorAll(".btab").forEach((btn) => {
 
 // Workspace, Collections, Drafts, Save, Send
 $("addWorkspaceBtn").onclick = () => openAddWorkspace();
-workspaceTrigger.onclick = (e) => {
-  e.stopPropagation();
-  const isOpen = !workspaceMenu.classList.contains("hidden");
-  workspaceMenu.classList.toggle("hidden", isOpen);
-  workspaceTrigger.setAttribute("aria-expanded", String(!isOpen));
-};
 sidebarFilter.oninput = renderSidebarTree;
 
 $("newCollectionBtn").onclick = async () => {
@@ -1905,7 +2187,35 @@ $("newDraftBtn").onclick = async () => {
   }
 };
 
+function renderSaveMenu() {
+  const cols = treeNodes.filter((n) => !n.is_draft && n.file_path !== activeNode?.file_path);
+  const options = [
+    {
+      value: "__move__",
+      label: activeNode?.is_draft ? "Move to Collection..." : "Move to Another Collection...",
+      onSelect: () => {
+        if (activeNode) openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
+        else openSaveTargetModal();
+      },
+    },
+    ...cols.map((c) => ({
+      value: c.file_path,
+      label: `→ ${c.display_name}`,
+      onSelect: () => {
+        if (activeNode) {
+          handleMoveRequest(activeNode.file_path, activeRequestIndex, c.file_path, activeNode.is_draft);
+        }
+      },
+    })),
+  ];
+  saveDropdown.setOptions(options);
+}
+
 $("saveFileBtn").onclick = saveCurrentCollection;
+activeCollectionLabel.onclick = () => {
+  if (activeNode) openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
+  else openSaveTargetModal();
+};
 $("sendBtn").onclick = sendActiveRequest;
 $("copyRespBtn").onclick = async () => {
   await navigator.clipboard.writeText(responseBody.textContent || "");
@@ -1915,36 +2225,19 @@ $("copyRespBtn").onclick = async () => {
 function closeAllOverlays() {
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   methodMenu.classList.add("hidden");
-  workspaceMenu.classList.add("hidden");
-  $("importSplitMenu").classList.add("hidden");
-  $("moreToolsMenu").classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
-  workspaceTrigger.setAttribute("aria-expanded", "false");
-  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  Dropdown.closeAll();
   hideContextMenu();
   hideVarAutocomplete();
 }
 
-$("moreToolsBtn").onclick = (e) => {
-  e.stopPropagation();
-  $("moreToolsMenu").classList.toggle("hidden");
-};
 $("moreDocsBtn").onclick = () => {
-  $("moreToolsMenu").classList.add("hidden");
+  moreToolsDropdown.close();
   $("openDocsBtn").click();
 };
 $("moreMockBtn").onclick = () => {
-  $("moreToolsMenu").classList.add("hidden");
+  moreToolsDropdown.close();
   $("mockBtn").click();
-};
-
-// Left Split Button (Import cURL | OpenAPI / .bid)
-$("importSplitTrigger").onclick = (e) => {
-  e.stopPropagation();
-  const menu = $("importSplitMenu");
-  const isOpen = !menu.classList.contains("hidden");
-  menu.classList.toggle("hidden", isOpen);
-  $("importSplitTrigger").setAttribute("aria-expanded", String(!isOpen));
 };
 
 async function exportBidFiles(relFiles: string[], defaultName: string) {
@@ -1961,7 +2254,7 @@ async function exportBidFiles(relFiles: string[], defaultName: string) {
 }
 
 async function runImportBidDialog() {
-  $("importSplitMenu").classList.add("hidden");
+  importDropdown.close();
   if (!isTauri() || !activeWorkspace) return showToast("Open a workspace in desktop app to import .bid");
   const picked = await invoke<string | null>("pick_file");
   if (!picked) return;
@@ -1976,7 +2269,7 @@ async function runImportBidDialog() {
 $("importBidBtn").onclick = runImportBidDialog;
 
 $("openOpenApiBtn").onclick = () => {
-  $("importSplitMenu").classList.add("hidden");
+  importDropdown.close();
   $("openapiModal").classList.remove("hidden");
 };
 
@@ -2206,7 +2499,7 @@ async function loadEnvEditor() {
   } else {
     envModalData = normalizeEnvMap(loadedEnvs);
   }
-  envModalActiveName = envSelect.value || Object.keys(envModalData)[0] || "dev";
+  envModalActiveName = activeEnvName || Object.keys(envModalData)[0] || "dev";
   renderEnvModalUI();
 }
 
@@ -2262,16 +2555,9 @@ $("saveEnvBtn").onclick = async () => {
     await loadWorkspaceContents();
   } else {
     loadedEnvs = envModalData;
-    const prev = envSelect.value;
-    envSelect.innerHTML = `<option value="">No Env</option>`;
-    for (const n of Object.keys(loadedEnvs).sort()) {
-      const opt = document.createElement("option");
-      opt.value = n;
-      opt.textContent = n;
-      envSelect.appendChild(opt);
-    }
-    if (prev && loadedEnvs[prev]) envSelect.value = prev;
-    else if (loadedEnvs[envModalActiveName]) envSelect.value = envModalActiveName;
+    const names = Object.keys(loadedEnvs).sort();
+    const nextPref = activeEnvName && loadedEnvs[activeEnvName] ? activeEnvName : envModalActiveName;
+    renderEnvDropdown(names, nextPref);
     updateRequestPreview();
   }
   $("envModal").classList.add("hidden");
@@ -2537,7 +2823,7 @@ async function runCollectionModal(node: CollectionNode) {
     const report = await invoke<CollectionRunReport>("run_collection", {
       workspacePath: activeWorkspace,
       relFile: node.file_path,
-      activeEnv: envSelect.value || null,
+      activeEnv: activeEnvName || null,
     });
     $("runnerSummary").innerHTML = `
       <span>Total: <b>${report.total}</b></span>

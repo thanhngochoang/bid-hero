@@ -1,0 +1,65 @@
+export interface DropdownOption {
+  value: string;
+  label: string;
+  active?: boolean;
+  className?: string;
+  onSelect?: () => void;
+}
+
+export class Dropdown {
+  private static instances = new Set<Dropdown>();
+
+  constructor(
+    private trigger: HTMLButtonElement,
+    private menu: HTMLElement,
+    private labelEl?: HTMLElement
+  ) {
+    Dropdown.instances.add(this);
+    this.trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = this.menu.classList.contains("hidden");
+      Dropdown.closeAll();
+      if (willOpen) {
+        this.menu.classList.remove("hidden");
+        this.trigger.setAttribute("aria-expanded", "true");
+      }
+    });
+  }
+
+  static closeAll() {
+    for (const d of Dropdown.instances) d.close();
+  }
+
+  close() {
+    this.menu.classList.add("hidden");
+    this.trigger.setAttribute("aria-expanded", "false");
+  }
+
+  setLabel(text: string) {
+    if (this.labelEl) this.labelEl.textContent = text;
+  }
+
+  setOptions(options: DropdownOption[], emptyText?: string) {
+    this.menu.innerHTML = "";
+    if (options.length === 0 && emptyText) {
+      const empty = document.createElement("div");
+      empty.className = "empty-hint";
+      empty.style.padding = "6px 10px";
+      empty.textContent = emptyText;
+      this.menu.appendChild(empty);
+      return;
+    }
+    for (const opt of options) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `ctx-item${opt.active ? " active" : ""}${opt.className ? ` ${opt.className}` : ""}`;
+      item.textContent = opt.label;
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.close();
+        opt.onSelect?.();
+      });
+      this.menu.appendChild(item);
+    }
+  }
+}

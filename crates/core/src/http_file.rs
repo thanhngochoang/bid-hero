@@ -26,17 +26,22 @@ pub struct ParsedRequest {
     pub asserts: Vec<String>,
     #[serde(default)]
     pub extracts: Vec<(String, String)>,
+    #[serde(default)]
+    pub inherit_auth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedHttpFile {
     pub file_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub collection_auth: Vec<(String, String)>,
     pub requests: Vec<ParsedRequest>,
 }
 
 /// Parse a `.http` or `.http.tmp` document into file-level variables and individual request blocks.
 pub fn parse_http_file(content: &str) -> ParsedHttpFile {
     let mut file_vars = HashMap::new();
+    let mut collection_auth: Vec<(String, String)> = Vec::new();
     let mut requests = Vec::new();
 
     let lines: Vec<&str> = content.lines().collect();
@@ -61,6 +66,12 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
         }
 
         if !in_request_block {
+            if let Some(rest) = trimmed.strip_prefix("# @collection-auth ") {
+                if let Some((k, v)) = rest.split_once(':') {
+                    collection_auth.push((k.trim().to_string(), v.trim().to_string()));
+                    continue;
+                }
+            }
             if let Some(rest) = trimmed.strip_prefix('@') {
                 if let Some((k, v)) = rest.split_once('=') {
                     file_vars.insert(k.trim().to_string(), v.trim().to_string());
@@ -89,6 +100,7 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
 
     ParsedHttpFile {
         file_vars,
+        collection_auth,
         requests,
     }
 }
@@ -97,13 +109,16 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
 pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
     let mut out = String::new();
 
-    if !file.file_vars.is_empty() {
+    if !file.file_vars.is_empty() || !file.collection_auth.is_empty() {
         let mut keys: Vec<&String> = file.file_vars.keys().collect();
         keys.sort();
         for k in keys {
             if let Some(v) = file.file_vars.get(k) {
                 out.push_str(&format!("@{k} = {v}\n"));
             }
+        }
+        for (k, v) in &file.collection_auth {
+            out.push_str(&format!("# @collection-auth {k}: {v}\n"));
         }
         out.push('\n');
     }
@@ -124,6 +139,9 @@ pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
             out.push_str(&format!("{k}: {v}\n"));
         }
 
+        if req.inherit_auth {
+            out.push_str("# @auth inherit\n");
+        }
         for rule in &req.asserts {
             out.push_str(&format!("# @assert {rule}\n"));
         }
@@ -153,6 +171,9 @@ fn parse_block(
 ) -> Option<ParsedRequest> {
     let block_raw = lines.join("\n");
     let (asserts, extracts) = parse_test_directives(&block_raw);
+    let inherit_auth = lines
+        .iter()
+        .any(|l| l.trim().eq_ignore_ascii_case("# @auth inherit"));
 
     let mut iter = lines.iter().peekable();
     let mut method = String::new();
@@ -277,6 +298,7 @@ fn parse_block(
         start_line,
         asserts,
         extracts,
+        inherit_auth,
     })
 }
 
@@ -315,5 +337,41 @@ WEBSOCKET wss://echo.websocket.events
         let reparsed = parse_http_file(&serialized);
         assert_eq!(reparsed.requests.len(), 3);
         assert_eq!(reparsed.requests[0].url, "{{baseUrl}}/users");
+    }
+
+    #[test]
+    fn parses_and_applies_collection_auth_inheritance() {
+        let src = r#"@baseUrl = https://api.example.com
+# @collection-auth Authorization: Bearer {{token}}
+
+### Inherited Request
+GET {{baseUrl}}/me
+Accept: application/json
+# @auth inherit
+
+### Custom Request
+GET {{baseUrl}}/public
+"#;
+
+        let parsed = parse_http_file(src);
+        assert_eq!(
+            parsed.collection_auth,
+            vec![("Authorization".to_string(), "Bearer {{token}}".to_string())]
+        );
+        assert!(parsed.requests[0].inherit_auth);
+        assert!(!parsed.requests[1].inherit_auth);
+
+        let effective_0 = crate::runner::resolve_effective_headers(&parsed.requests[0], &parsed.collection_auth);
+        assert!(effective_0.iter().any(|(k, v)| k == "Authorization" && v == "Bearer {{token}}"));
+        assert!(effective_0.iter().any(|(k, v)| k == "Accept" && v == "application/json"));
+
+        let effective_1 = crate::runner::resolve_effective_headers(&parsed.requests[1], &parsed.collection_auth);
+        assert!(!effective_1.iter().any(|(k, _)| k == "Authorization"));
+
+        let serialized = serialize_http_file(&parsed);
+        let reparsed = parse_http_file(&serialized);
+        assert_eq!(reparsed.collection_auth, parsed.collection_auth);
+        assert!(reparsed.requests[0].inherit_auth);
+        assert!(!reparsed.requests[1].inherit_auth);
     }
 }

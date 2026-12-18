@@ -1,7 +1,7 @@
 {
   "name": "bid-hero",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Lightweight, offline-first API client built with Rust & Tauri. Git-friendly Postman & Bruno alternative using native .http files for REST, GraphQL, gRPC, WebSocket, SSE, and MQTT.",
   "license": "Apache-2.0",
   "type": "module",

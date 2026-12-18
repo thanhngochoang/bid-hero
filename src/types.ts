@@ -57,10 +57,12 @@ export interface ParsedRequest {
   start_line: number;
   asserts?: string[];
   extracts?: [string, string][];
+  inherit_auth?: boolean;
 }
 
 export interface ParsedHttpFile {
   file_vars: Record<string, string>;
+  collection_auth?: [string, string][];
   requests: ParsedRequest[];
 }
 
