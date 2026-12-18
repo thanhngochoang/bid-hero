@@ -1449,7 +1449,8 @@ kbd {
   font-size: 12.5px !important;
 }
 
-.split-arrow-select {
+.split-arrow-select,
+.split-arrow-trigger {
   border-top-left-radius: 0 !important;
   border-bottom-left-radius: 0 !important;
   border-left: none !important;
@@ -1462,6 +1463,15 @@ kbd {
   text-align: left;
   min-width: 125px;
   max-width: 185px;
+  gap: 6px;
+}
+.env-trigger {
+  min-width: 96px;
+  max-width: 150px;
+}
+.ctx-item.active {
+  color: var(--accent);
+  font-weight: 600;
 }
 .workspace-trigger span {
   overflow: hidden;

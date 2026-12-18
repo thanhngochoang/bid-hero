@@ -25,6 +25,7 @@ import {
   serializeDocLocal,
 } from "./utils/format";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
+import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
 import { attachDragOrClick } from "./components/PanelResizer";
 import { showToast } from "./components/Toast";
@@ -112,10 +113,25 @@ const previewDocs: Record<string, ParsedHttpFile> = {
 
 let currentDoc: ParsedHttpFile = previewDocs["users.http"];
 
-const workspaceTrigger = $<HTMLButtonElement>("workspaceTrigger");
-const workspaceTriggerLabel = $<HTMLSpanElement>("workspaceTriggerLabel");
-const workspaceMenu = $<HTMLDivElement>("workspaceMenu");
-const envSelect = $<HTMLSelectElement>("envSelect");
+const workspaceDropdown = new Dropdown(
+  $<HTMLButtonElement>("workspaceTrigger"),
+  $<HTMLDivElement>("workspaceMenu"),
+  $<HTMLSpanElement>("workspaceTriggerLabel")
+);
+const envDropdown = new Dropdown(
+  $<HTMLButtonElement>("envTrigger"),
+  $<HTMLDivElement>("envMenu"),
+  $<HTMLSpanElement>("envTriggerLabel")
+);
+const importDropdown = new Dropdown(
+  $<HTMLButtonElement>("importSplitTrigger"),
+  $<HTMLDivElement>("importSplitMenu")
+);
+const moreToolsDropdown = new Dropdown(
+  $<HTMLButtonElement>("moreToolsBtn"),
+  $<HTMLDivElement>("moreToolsMenu")
+);
+let activeEnvName = "";
 const collectionsTree = $<HTMLDivElement>("collectionsTree");
 const draftsTree = $<HTMLDivElement>("draftsTree");
 const sidebarFilter = $<HTMLInputElement>("sidebarFilter");
@@ -165,7 +181,7 @@ const varAutocomplete = $<HTMLDivElement>("varAutocomplete");
 
 function resolveVarsMap(): Record<string, string> {
   const out: Record<string, string> = {};
-  const activeEnv = envSelect.value;
+  const activeEnv = activeEnvName;
   if (activeEnv && loadedEnvs[activeEnv]) {
     for (const [k, v] of Object.entries(loadedEnvs[activeEnv])) {
       out[k] = typeof v === "string" ? v : JSON.stringify(v);
@@ -1321,36 +1337,61 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   renderSidebarTree();
 }
 
+function renderEnvDropdown(names: string[], preferred?: string) {
+  if (preferred !== undefined) {
+    activeEnvName = names.includes(preferred) ? preferred : names[0] || "";
+  } else if (activeEnvName && !names.includes(activeEnvName)) {
+    activeEnvName = names[0] || "";
+  } else if (!activeEnvName && names.length > 0 && preferred === undefined) {
+    activeEnvName = names.includes("dev") ? "dev" : names[0];
+  }
+  envDropdown.setLabel(activeEnvName || "No Env");
+
+  const selectEnv = (name: string) => {
+    activeEnvName = name;
+    renderEnvDropdown(names, name);
+    updateRequestPreview();
+    if (acTarget) renderVarAutocomplete(acTarget);
+  };
+
+  envDropdown.setOptions([
+    {
+      value: "",
+      label: "No Env",
+      active: activeEnvName === "",
+      onSelect: () => selectEnv(""),
+    },
+    ...names.map((n) => ({
+      value: n,
+      label: n,
+      active: activeEnvName === n,
+      onSelect: () => selectEnv(n),
+    })),
+  ]);
+}
+
 function renderWorkspaceDropdown() {
-  workspaceMenu.innerHTML = "";
   if (workspaces.length === 0) {
-    workspaceTriggerLabel.textContent = "No Workspace";
-    const empty = document.createElement("div");
-    empty.className = "empty-hint";
-    empty.textContent = "Click + to add a workspace";
-    workspaceMenu.appendChild(empty);
+    workspaceDropdown.setLabel("No Workspace");
+    workspaceDropdown.setOptions([], "Click + to add a workspace");
     return;
   }
 
   const current = workspaces.find((w) => w.path === activeWorkspace) ?? workspaces[0];
-  workspaceTriggerLabel.textContent = current.name;
-
-  for (const ws of workspaces) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "ctx-item";
-    item.innerHTML = `<span>${ws.name}</span>${ws.path === activeWorkspace ? '<span style="color:var(--accent)">✓</span>' : ""}`;
-    item.onclick = async (e) => {
-      e.stopPropagation();
-      workspaceMenu.classList.add("hidden");
-      workspaceTrigger.setAttribute("aria-expanded", "false");
-      activeWorkspace = ws.path;
-      activeNode = null;
-      renderWorkspaceDropdown();
-      await loadWorkspaceContents();
-    };
-    workspaceMenu.appendChild(item);
-  }
+  workspaceDropdown.setLabel(current.name);
+  workspaceDropdown.setOptions(
+    workspaces.map((ws) => ({
+      value: ws.path,
+      label: ws.path === activeWorkspace ? `${ws.name} ✓` : ws.name,
+      active: ws.path === activeWorkspace,
+      onSelect: async () => {
+        activeWorkspace = ws.path;
+        activeNode = null;
+        renderWorkspaceDropdown();
+        await loadWorkspaceContents();
+      },
+    }))
+  );
 }
 
 async function openAddWorkspace() {
@@ -1370,14 +1411,7 @@ async function refreshWorkspaces() {
   if (!isTauri()) {
     renderWorkspaceDropdown();
     renderGitBadge();
-    envSelect.innerHTML = `<option value="">No Env</option>`;
-    for (const n of Object.keys(loadedEnvs).sort()) {
-      const opt = document.createElement("option");
-      opt.value = n;
-      opt.textContent = n;
-      envSelect.appendChild(opt);
-    }
-    if (loadedEnvs["dev"]) envSelect.value = "dev";
+    renderEnvDropdown(Object.keys(loadedEnvs).sort(), loadedEnvs["dev"] ? "dev" : undefined);
     treeNodes = buildPreviewTree();
     if (treeNodes.length > 0) await selectRequest(treeNodes[0], 0);
     return;
@@ -1487,17 +1521,7 @@ async function loadWorkspaceContents() {
     }
   );
   loadedEnvs = envs.merged || {};
-
-  const prevEnv = envSelect.value;
-  envSelect.innerHTML = `<option value="">No Env</option>`;
-  for (const name of envs.names) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    envSelect.appendChild(opt);
-  }
-  if (envs.names.includes(prevEnv)) envSelect.value = prevEnv;
-  else if (envs.names.length > 0 && !prevEnv) envSelect.value = envs.names[0];
+  renderEnvDropdown(envs.names, activeEnvName || envs.names[0] || "");
   renderSidebarTree();
 }
 
@@ -1546,7 +1570,7 @@ async function sendActiveRequest() {
     const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
     const res = await invoke<ExecutionResult>("execute_http_request", {
       workspacePath: activeWorkspace,
-      activeEnv: envSelect.value || null,
+      activeEnv: activeEnvName || null,
       content,
       requestIndex: activeRequestIndex,
     });
@@ -1623,12 +1647,8 @@ document.querySelectorAll(".method-option").forEach((opt) => {
 
 window.addEventListener("click", () => {
   methodMenu.classList.add("hidden");
-  workspaceMenu.classList.add("hidden");
-  $("importSplitMenu").classList.add("hidden");
-  $("moreToolsMenu").classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
-  workspaceTrigger.setAttribute("aria-expanded", "false");
-  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  Dropdown.closeAll();
   hideContextMenu();
   hideVarAutocomplete();
 });
@@ -1676,10 +1696,6 @@ urlInput.addEventListener("mousemove", (e) => {
 urlInput.addEventListener("mouseleave", hideUrlTooltip);
 urlInput.addEventListener("focus", () => showUrlTooltip());
 urlInput.addEventListener("blur", hideUrlTooltip);
-envSelect.onchange = () => {
-  updateRequestPreview();
-  if (acTarget) renderVarAutocomplete(acTarget);
-};
 
 authTypeSelect.onchange = () => {
   const req = getActiveReq();
@@ -1831,12 +1847,6 @@ document.querySelectorAll(".btab").forEach((btn) => {
 
 // Workspace, Collections, Drafts, Save, Send
 $("addWorkspaceBtn").onclick = () => openAddWorkspace();
-workspaceTrigger.onclick = (e) => {
-  e.stopPropagation();
-  const isOpen = !workspaceMenu.classList.contains("hidden");
-  workspaceMenu.classList.toggle("hidden", isOpen);
-  workspaceTrigger.setAttribute("aria-expanded", String(!isOpen));
-};
 sidebarFilter.oninput = renderSidebarTree;
 
 $("newCollectionBtn").onclick = async () => {
@@ -1915,36 +1925,19 @@ $("copyRespBtn").onclick = async () => {
 function closeAllOverlays() {
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   methodMenu.classList.add("hidden");
-  workspaceMenu.classList.add("hidden");
-  $("importSplitMenu").classList.add("hidden");
-  $("moreToolsMenu").classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
-  workspaceTrigger.setAttribute("aria-expanded", "false");
-  $("importSplitTrigger").setAttribute("aria-expanded", "false");
+  Dropdown.closeAll();
   hideContextMenu();
   hideVarAutocomplete();
 }
 
-$("moreToolsBtn").onclick = (e) => {
-  e.stopPropagation();
-  $("moreToolsMenu").classList.toggle("hidden");
-};
 $("moreDocsBtn").onclick = () => {
-  $("moreToolsMenu").classList.add("hidden");
+  moreToolsDropdown.close();
   $("openDocsBtn").click();
 };
 $("moreMockBtn").onclick = () => {
-  $("moreToolsMenu").classList.add("hidden");
+  moreToolsDropdown.close();
   $("mockBtn").click();
-};
-
-// Left Split Button (Import cURL | OpenAPI / .bid)
-$("importSplitTrigger").onclick = (e) => {
-  e.stopPropagation();
-  const menu = $("importSplitMenu");
-  const isOpen = !menu.classList.contains("hidden");
-  menu.classList.toggle("hidden", isOpen);
-  $("importSplitTrigger").setAttribute("aria-expanded", String(!isOpen));
 };
 
 async function exportBidFiles(relFiles: string[], defaultName: string) {
@@ -1961,7 +1954,7 @@ async function exportBidFiles(relFiles: string[], defaultName: string) {
 }
 
 async function runImportBidDialog() {
-  $("importSplitMenu").classList.add("hidden");
+  importDropdown.close();
   if (!isTauri() || !activeWorkspace) return showToast("Open a workspace in desktop app to import .bid");
   const picked = await invoke<string | null>("pick_file");
   if (!picked) return;
@@ -1976,7 +1969,7 @@ async function runImportBidDialog() {
 $("importBidBtn").onclick = runImportBidDialog;
 
 $("openOpenApiBtn").onclick = () => {
-  $("importSplitMenu").classList.add("hidden");
+  importDropdown.close();
   $("openapiModal").classList.remove("hidden");
 };
 
@@ -2206,7 +2199,7 @@ async function loadEnvEditor() {
   } else {
     envModalData = normalizeEnvMap(loadedEnvs);
   }
-  envModalActiveName = envSelect.value || Object.keys(envModalData)[0] || "dev";
+  envModalActiveName = activeEnvName || Object.keys(envModalData)[0] || "dev";
   renderEnvModalUI();
 }
 
@@ -2262,16 +2255,9 @@ $("saveEnvBtn").onclick = async () => {
     await loadWorkspaceContents();
   } else {
     loadedEnvs = envModalData;
-    const prev = envSelect.value;
-    envSelect.innerHTML = `<option value="">No Env</option>`;
-    for (const n of Object.keys(loadedEnvs).sort()) {
-      const opt = document.createElement("option");
-      opt.value = n;
-      opt.textContent = n;
-      envSelect.appendChild(opt);
-    }
-    if (prev && loadedEnvs[prev]) envSelect.value = prev;
-    else if (loadedEnvs[envModalActiveName]) envSelect.value = envModalActiveName;
+    const names = Object.keys(loadedEnvs).sort();
+    const nextPref = activeEnvName && loadedEnvs[activeEnvName] ? activeEnvName : envModalActiveName;
+    renderEnvDropdown(names, nextPref);
     updateRequestPreview();
   }
   $("envModal").classList.add("hidden");
@@ -2537,7 +2523,7 @@ async function runCollectionModal(node: CollectionNode) {
     const report = await invoke<CollectionRunReport>("run_collection", {
       workspacePath: activeWorkspace,
       relFile: node.file_path,
-      activeEnv: envSelect.value || null,
+      activeEnv: activeEnvName || null,
     });
     $("runnerSummary").innerHTML = `
       <span>Total: <b>${report.total}</b></span>

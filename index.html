@@ -39,9 +39,11 @@
         <div class="topbar-right">
           <div class="split-btn-group">
             <button id="editEnvBtn" class="btn btn-secondary split-main" type="button" title="Manage / Add Environments">+</button>
-            <select id="envSelect" class="select split-arrow-select" title="Active Environment">
-              <option value="">No Env</option>
-            </select>
+            <button id="envTrigger" class="btn btn-secondary split-arrow-trigger workspace-trigger env-trigger" type="button" aria-haspopup="menu" aria-expanded="false" title="Active Environment">
+              <span id="envTriggerLabel">No Env</span>
+              <span>▾</span>
+            </button>
+            <div id="envMenu" class="method-menu hidden" style="right:0;left:auto;min-width:165px;"></div>
           </div>
           <button id="openDocsBtn" class="btn btn-ghost topbar-secondary" title="Generate API Documentation">Docs</button>
           <button id="mockBtn" class="btn btn-ghost topbar-secondary" title="Local Mock Server">Mock</button>
