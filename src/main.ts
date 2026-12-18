@@ -141,7 +141,6 @@ const draftsTree = $<HTMLDivElement>("draftsTree");
 const sidebarFilter = $<HTMLInputElement>("sidebarFilter");
 
 const activeCollectionLabel = $<HTMLSpanElement>("activeCollectionLabel");
-const activeFileBadge = $<HTMLSpanElement>("activeFileBadge");
 const reqNameInput = $<HTMLInputElement>("reqNameInput");
 
 const methodDropdown = $<HTMLDivElement>("methodDropdown");
@@ -1483,12 +1482,6 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
     currentDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
   } else {
     currentDoc = previewDocs[node.file_path];
-  }
-
-  activeFileBadge.classList.toggle("hidden", !node.is_draft);
-  if (node.is_draft) {
-    activeFileBadge.textContent = "DRAFT";
-    activeFileBadge.className = "badge badge-draft";
   }
 
   const reqMeta = node.requests[reqIndex];
