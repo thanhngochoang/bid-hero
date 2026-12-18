@@ -16,8 +16,10 @@ export function interpolateText(text: string, vars: Record<string, string>): str
 export function serializeDocLocal(doc: ParsedHttpFile): string {
   const lines: string[] = [];
   const varKeys = Object.keys(doc.file_vars).sort();
-  if (varKeys.length > 0) {
+  const colAuth = doc.collection_auth ?? [];
+  if (varKeys.length > 0 || colAuth.length > 0) {
     for (const k of varKeys) lines.push(`@${k} = ${doc.file_vars[k]}`);
+    for (const [k, v] of colAuth) lines.push(`# @collection-auth ${k}: ${v}`);
     lines.push("");
   }
   doc.requests.forEach((req, idx) => {
@@ -25,6 +27,7 @@ export function serializeDocLocal(doc: ParsedHttpFile): string {
     lines.push(`### ${req.name || `${req.method} ${req.url}`}`);
     lines.push(`${req.method} ${req.url}`);
     for (const [k, v] of req.headers) lines.push(`${k}: ${v}`);
+    if (req.inherit_auth) lines.push("# @auth inherit");
     if (req.body && req.body.trim()) {
       lines.push("");
       lines.push(req.body.trim());

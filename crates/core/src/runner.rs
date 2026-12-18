@@ -24,12 +24,39 @@ pub struct ExecutionResult {
     pub extracted_vars: HashMap<String, String>,
 }
 
+/// Merge collection-level auth headers into a request when `req.inherit_auth` is enabled.
+pub fn resolve_effective_headers(
+    req: &ParsedRequest,
+    collection_auth: &[(String, String)],
+) -> Vec<(String, String)> {
+    if !req.inherit_auth || collection_auth.is_empty() {
+        return req.headers.clone();
+    }
+    let mut merged: Vec<(String, String)> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| {
+            let lk = k.to_lowercase();
+            lk != "authorization"
+                && lk != "x-api-key"
+                && !lk.starts_with("x-auth-")
+                && !lk.starts_with("x-oauth2-")
+                && !lk.starts_with("x-digest-")
+                && !lk.starts_with("x-aws-")
+        })
+        .cloned()
+        .collect();
+    merged.extend(collection_auth.iter().cloned());
+    merged
+}
+
 /// Execute a parsed request (REST, GraphQL, SSE, WebSocket, MQTT, or gRPC)
 /// with environment + file variable interpolation, assertions, and variable extraction.
 pub async fn execute_request(
     workspace_root: Option<&Path>,
     active_env: Option<&str>,
     file_vars: &HashMap<String, String>,
+    collection_auth: &[(String, String)],
     req: &ParsedRequest,
 ) -> Result<ExecutionResult, String> {
     let envs = workspace_root
@@ -38,8 +65,8 @@ pub async fn execute_request(
     let vars = resolve_var_map(&envs, active_env, file_vars);
 
     let url = interpolate(&req.url, &vars);
-    let headers: Vec<(String, String)> = req
-        .headers
+    let effective_headers = resolve_effective_headers(req, collection_auth);
+    let headers: Vec<(String, String)> = effective_headers
         .iter()
         .map(|(k, v)| (interpolate(k, &vars), interpolate(v, &vars)))
         .collect();

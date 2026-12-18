@@ -175,6 +175,7 @@ async fn execute_http_request(
         ws_root.as_deref(),
         active_env.as_deref(),
         &parsed.file_vars,
+        &parsed.collection_auth,
         req,
     )
     .await

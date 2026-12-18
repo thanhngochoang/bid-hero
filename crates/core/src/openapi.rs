@@ -85,6 +85,7 @@ pub fn import_openapi_spec(workspace_root: &Path, raw_spec: &str) -> Result<Vec<
                 start_line: 0,
                 asserts: vec![],
                 extracts: vec![],
+                inherit_auth: false,
             });
         }
     }
@@ -97,6 +98,7 @@ pub fn import_openapi_spec(workspace_root: &Path, raw_spec: &str) -> Result<Vec<
 
         let doc = ParsedHttpFile {
             file_vars: vars,
+            collection_auth: vec![],
             requests,
         };
         let content = serialize_http_file(&doc);

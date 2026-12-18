@@ -224,8 +224,12 @@ function updateRequestPreview() {
   urlPreviewTooltip.innerHTML = `<span class="url-preview-label">Resolved URL</span>${escaped}`;
 
   // Update Right Panel "Request" tab preview
+  const previewHeaders =
+    req.inherit_auth && currentDoc.collection_auth && currentDoc.collection_auth.length > 0
+      ? [...stripAuthHeaders(req.headers), ...currentDoc.collection_auth]
+      : req.headers;
   const lines: string[] = [`${req.method} ${resolvedUrl}`];
-  for (const [k, v] of req.headers) {
+  for (const [k, v] of previewHeaders) {
     lines.push(`${interpolateText(k, vars)}: ${interpolateText(v, vars)}`);
   }
   if (req.body && req.body.trim()) {
@@ -661,43 +665,83 @@ function renderKVTable(
   );
 }
 
-function renderAuthPanel(req: ParsedRequest) {
+function stripAuthHeaders(headers: [string, string][]): [string, string][] {
+  return headers.filter(([k]) => {
+    const lk = k.toLowerCase();
+    return (
+      lk !== "authorization" &&
+      lk !== "x-api-key" &&
+      !lk.startsWith("x-auth-") &&
+      !lk.startsWith("x-oauth2-") &&
+      !lk.startsWith("x-digest-") &&
+      !lk.startsWith("x-aws-")
+    );
+  });
+}
+
+function detectAuthMode(headers: [string, string][]): string {
   const getH = (name: string) =>
-    req.headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
-  const authHeader = req.headers.find(([k]) => k.toLowerCase() === "authorization");
-  const apiKeyHeader = req.headers.find(([k]) => k.toLowerCase() === "x-api-key");
+    headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
+  const authHeader = headers.find(([k]) => k.toLowerCase() === "authorization");
+  const apiKeyHeader = headers.find(([k]) => k.toLowerCase() === "x-api-key");
   const xAuthType = getH("x-auth-type").toLowerCase();
 
-  let mode = "none";
-  if (xAuthType === "oauth2") mode = "oauth2";
-  else if (xAuthType === "digest") mode = "digest";
-  else if (xAuthType === "aws-sigv4") mode = "awssigv4";
-  else if (authHeader) {
-    if (authHeader[1].startsWith("Bearer ")) mode = "bearer";
-    else if (authHeader[1].startsWith("Basic ")) mode = "basic";
-  } else if (apiKeyHeader) {
-    mode = "apikey";
+  if (xAuthType === "oauth2") return "oauth2";
+  if (xAuthType === "digest") return "digest";
+  if (xAuthType === "aws-sigv4") return "awssigv4";
+  if (authHeader) {
+    if (authHeader[1].startsWith("Bearer ")) return "bearer";
+    if (authHeader[1].startsWith("Basic ")) return "basic";
   }
+  if (apiKeyHeader) return "apikey";
+  return "none";
+}
 
-  authTypeSelect.value = mode;
-  authFields.innerHTML = "";
+function initAuthHeadersForMode(headers: [string, string][], mode: string): [string, string][] {
+  const next = stripAuthHeaders(headers);
+  if (mode === "bearer") next.push(["Authorization", "Bearer "]);
+  else if (mode === "basic") next.push(["Authorization", "Basic Og=="]);
+  else if (mode === "apikey") next.push(["X-API-Key", ""]);
+  else if (mode === "oauth2") next.push(["X-Auth-Type", "OAuth2"]);
+  else if (mode === "digest") next.push(["X-Auth-Type", "Digest"]);
+  else if (mode === "awssigv4") {
+    next.push(["X-Auth-Type", "AWS-SigV4"]);
+    next.push(["X-Aws-Region", "us-east-1"]);
+    next.push(["X-Aws-Service", "execute-api"]);
+  }
+  return next;
+}
 
+function renderAuthFieldsInto(
+  container: HTMLElement,
+  headersRef: () => [string, string][],
+  mode: string,
+  onHeadersUpdated: (next: [string, string][]) => void,
+  idPrefix: string
+) {
+  const headers = headersRef();
+  const getH = (name: string) =>
+    headers.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1] ?? "";
+  const authHeader = headers.find(([k]) => k.toLowerCase() === "authorization");
+  const apiKeyHeader = headers.find(([k]) => k.toLowerCase() === "x-api-key");
+
+  container.innerHTML = "";
   const setHeader = (key: string, val: string) => {
-    req.headers = req.headers.filter(([k]) => k.toLowerCase() !== key.toLowerCase());
-    if (val) req.headers.push([key, val]);
-    renderHeadersCount(req);
-    updateRequestPreview();
+    const next = headersRef().filter(([k]) => k.toLowerCase() !== key.toLowerCase());
+    if (val) next.push([key, val]);
+    onHeadersUpdated(next);
   };
   const esc = (s: string) => s.replace(/"/g, "&quot;");
+  const pid = (name: string) => `${idPrefix}_${name}`;
 
   if (mode === "bearer") {
     const token = authHeader ? authHeader[1].slice(7) : "";
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Bearer Token</label>
-        <input id="bearerInput" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
+        <input id="${pid("bearerInput")}" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
       </div>`;
-    $<HTMLInputElement>("bearerInput").oninput = (e) => {
+    $<HTMLInputElement>(pid("bearerInput")).oninput = (e) => {
       const val = (e.target as HTMLInputElement).value;
       setHeader("Authorization", val ? `Bearer ${val}` : "");
     };
@@ -714,30 +758,30 @@ function renderAuthPanel(req: ParsedRequest) {
         // ignore
       }
     }
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Username</label>
-        <input id="basicUser" class="kv-input" type="text" value="${esc(user)}" />
+        <input id="${pid("basicUser")}" class="kv-input" type="text" value="${esc(user)}" />
       </div>
       <div class="field-group">
         <label>Password</label>
-        <input id="basicPass" class="kv-input" type="password" value="${esc(pass)}" />
+        <input id="${pid("basicPass")}" class="kv-input" type="password" value="${esc(pass)}" />
       </div>`;
     const updateBasic = () => {
-      const u = $<HTMLInputElement>("basicUser").value;
-      const p = $<HTMLInputElement>("basicPass").value;
+      const u = $<HTMLInputElement>(pid("basicUser")).value;
+      const p = $<HTMLInputElement>(pid("basicPass")).value;
       setHeader("Authorization", u || p ? `Basic ${btoa(`${u}:${p}`)}` : "");
     };
-    $<HTMLInputElement>("basicUser").oninput = updateBasic;
-    $<HTMLInputElement>("basicPass").oninput = updateBasic;
+    $<HTMLInputElement>(pid("basicUser")).oninput = updateBasic;
+    $<HTMLInputElement>(pid("basicPass")).oninput = updateBasic;
   } else if (mode === "apikey") {
     const val = apiKeyHeader ? apiKeyHeader[1] : "";
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>X-API-Key</label>
-        <input id="apiKeyInput" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
+        <input id="${pid("apiKeyInput")}" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
       </div>`;
-    $<HTMLInputElement>("apiKeyInput").oninput = (e) => {
+    $<HTMLInputElement>(pid("apiKeyInput")).oninput = (e) => {
       setHeader("X-API-Key", (e.target as HTMLInputElement).value);
     };
   } else if (mode === "oauth2") {
@@ -748,54 +792,54 @@ function renderAuthPanel(req: ParsedRequest) {
     const scope = getH("x-oauth2-scope");
     const accessToken = getH("x-oauth2-access-token");
 
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Auth URL (for PKCE Browser Login)</label>
-        <input id="oaAuthUrl" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
+        <input id="${pid("oaAuthUrl")}" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
       </div>
       <div class="field-group">
         <label>Token URL</label>
-        <input id="oaTokenUrl" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
+        <input id="${pid("oaTokenUrl")}" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
       </div>
       <div class="field-group">
         <label>Client ID</label>
-        <input id="oaClientId" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
+        <input id="${pid("oaClientId")}" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
       </div>
       <div class="field-group">
         <label>Client Secret (Client Credentials)</label>
-        <input id="oaClientSecret" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
+        <input id="${pid("oaClientSecret")}" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
       </div>
       <div class="field-group">
         <label>Scope</label>
-        <input id="oaScope" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
+        <input id="${pid("oaScope")}" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
       </div>
       <div class="field-group">
         <label>Access Token (auto-filled or cached)</label>
-        <input id="oaAccessToken" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
+        <input id="${pid("oaAccessToken")}" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
       </div>
       <div class="modal-actions" style="justify-content:flex-start;margin-top:4px">
-        <button id="oaFetchBtn" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
-        <button id="oaPkceBtn" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
+        <button id="${pid("oaFetchBtn")}" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
+        <button id="${pid("oaPkceBtn")}" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
       </div>`;
 
-    $<HTMLInputElement>("oaAuthUrl").oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaTokenUrl").oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaClientId").oninput = (e) => setHeader("X-OAuth2-Client-Id", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaClientSecret").oninput = (e) => setHeader("X-OAuth2-Client-Secret", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaScope").oninput = (e) => setHeader("X-OAuth2-Scope", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("oaAccessToken").oninput = (e) => setHeader("X-OAuth2-Access-Token", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaAuthUrl")).oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaTokenUrl")).oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaClientId")).oninput = (e) => setHeader("X-OAuth2-Client-Id", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaClientSecret")).oninput = (e) => setHeader("X-OAuth2-Client-Secret", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaScope")).oninput = (e) => setHeader("X-OAuth2-Scope", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("oaAccessToken")).oninput = (e) => setHeader("X-OAuth2-Access-Token", (e.target as HTMLInputElement).value);
 
-    $("oaFetchBtn").onclick = async () => {
+    $(pid("oaFetchBtn")).onclick = async () => {
       if (!isTauri()) return showToast("Run desktop app to fetch OAuth2 token");
       try {
         const vars = resolveVarsMap();
         const tok = await invoke<string>("oauth2_fetch_token", {
-          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
-          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
-          clientSecret: interpolateText($<HTMLInputElement>("oaClientSecret").value, vars),
-          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+          tokenUrl: interpolateText($<HTMLInputElement>(pid("oaTokenUrl")).value, vars),
+          clientId: interpolateText($<HTMLInputElement>(pid("oaClientId")).value, vars),
+          clientSecret: interpolateText($<HTMLInputElement>(pid("oaClientSecret")).value, vars),
+          scope: interpolateText($<HTMLInputElement>(pid("oaScope")).value, vars) || null,
         });
-        $<HTMLInputElement>("oaAccessToken").value = tok;
+        $<HTMLInputElement>(pid("oaAccessToken")).value = tok;
         setHeader("X-OAuth2-Access-Token", tok);
         showToast("OAuth2 token acquired");
       } catch (e) {
@@ -803,17 +847,17 @@ function renderAuthPanel(req: ParsedRequest) {
       }
     };
 
-    $("oaPkceBtn").onclick = async () => {
+    $(pid("oaPkceBtn")).onclick = async () => {
       if (!isTauri()) return showToast("Run desktop app for PKCE browser login");
       try {
         const vars = resolveVarsMap();
         const tok = await invoke<string>("oauth2_pkce_authorize", {
-          authUrl: interpolateText($<HTMLInputElement>("oaAuthUrl").value, vars),
-          tokenUrl: interpolateText($<HTMLInputElement>("oaTokenUrl").value, vars),
-          clientId: interpolateText($<HTMLInputElement>("oaClientId").value, vars),
-          scope: interpolateText($<HTMLInputElement>("oaScope").value, vars) || null,
+          authUrl: interpolateText($<HTMLInputElement>(pid("oaAuthUrl")).value, vars),
+          tokenUrl: interpolateText($<HTMLInputElement>(pid("oaTokenUrl")).value, vars),
+          clientId: interpolateText($<HTMLInputElement>(pid("oaClientId")).value, vars),
+          scope: interpolateText($<HTMLInputElement>(pid("oaScope")).value, vars) || null,
         });
-        $<HTMLInputElement>("oaAccessToken").value = tok;
+        $<HTMLInputElement>(pid("oaAccessToken")).value = tok;
         setHeader("X-OAuth2-Access-Token", tok);
         showToast("PKCE authorization complete");
       } catch (e) {
@@ -823,17 +867,17 @@ function renderAuthPanel(req: ParsedRequest) {
   } else if (mode === "digest") {
     const user = getH("x-digest-username");
     const pass = getH("x-digest-password");
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Digest Username</label>
-        <input id="digUser" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
+        <input id="${pid("digUser")}" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
       </div>
       <div class="field-group">
         <label>Digest Password</label>
-        <input id="digPass" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
+        <input id="${pid("digPass")}" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
       </div>`;
-    $<HTMLInputElement>("digUser").oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("digPass").oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("digUser")).oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("digPass")).oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
   } else if (mode === "awssigv4") {
     const accessKey = getH("x-aws-access-key");
     const secretKey = getH("x-aws-secret-key");
@@ -841,36 +885,147 @@ function renderAuthPanel(req: ParsedRequest) {
     const service = getH("x-aws-service") || "execute-api";
     const sessionToken = getH("x-aws-session-token");
 
-    authFields.innerHTML = `
+    container.innerHTML = `
       <div class="field-group">
         <label>Access Key ID</label>
-        <input id="awsKey" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
+        <input id="${pid("awsKey")}" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
       </div>
       <div class="field-group">
         <label>Secret Access Key</label>
-        <input id="awsSecret" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
+        <input id="${pid("awsSecret")}" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
       </div>
       <div class="field-group">
         <label>AWS Region</label>
-        <input id="awsRegion" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
+        <input id="${pid("awsRegion")}" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
       </div>
       <div class="field-group">
         <label>Service Name</label>
-        <input id="awsService" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
+        <input id="${pid("awsService")}" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
       </div>
       <div class="field-group">
         <label>Session Token (optional)</label>
-        <input id="awsToken" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
+        <input id="${pid("awsToken")}" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
       </div>`;
-    $<HTMLInputElement>("awsKey").oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsSecret").oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsRegion").oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsService").oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
-    $<HTMLInputElement>("awsToken").oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsKey")).oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsSecret")).oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsRegion")).oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsService")).oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
+    $<HTMLInputElement>(pid("awsToken")).oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
   } else {
-    authFields.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
+    container.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
   }
 }
+
+function renderAuthPanel(req: ParsedRequest) {
+  if (req.inherit_auth) {
+    authTypeSelect.value = "inherit";
+    const colAuth = currentDoc.collection_auth ?? [];
+    const colMode = detectAuthMode(colAuth);
+    const labelMap: Record<string, string> = {
+      none: "No Auth configured on this collection yet.",
+      bearer: "Bearer Token",
+      basic: "Basic Auth",
+      apikey: "API Key",
+      oauth2: "OAuth 2.0",
+      digest: "Digest Auth",
+      awssigv4: "AWS SigV4",
+    };
+    const statusText =
+      colMode === "none"
+        ? labelMap.none
+        : `Inheriting <b>${labelMap[colMode] || colMode}</b> from collection.`;
+    authFields.innerHTML = `
+      <div class="runner-summary" style="justify-content:space-between">
+        <span>${statusText}</span>
+        <button id="openColAuthFromReqBtn" class="btn btn-secondary btn-xs" type="button">Configure Collection Auth</button>
+      </div>`;
+    $("openColAuthFromReqBtn").onclick = () => {
+      if (activeNode) openCollectionAuthModal(activeNode);
+      else showToast("Select a collection first");
+    };
+    return;
+  }
+
+  const mode = detectAuthMode(req.headers);
+  authTypeSelect.value = mode;
+  renderAuthFieldsInto(
+    authFields,
+    () => req.headers,
+    mode,
+    (next) => {
+      req.headers = next;
+      renderHeadersCount(req);
+      updateRequestPreview();
+    },
+    "req"
+  );
+}
+
+let colAuthTargetNode: CollectionNode | null = null;
+let colAuthDoc: ParsedHttpFile | null = null;
+let colAuthDraftHeaders: [string, string][] = [];
+
+async function openCollectionAuthModal(node: CollectionNode) {
+  colAuthTargetNode = node;
+  $("collectionAuthTitle").textContent = `Collection Auth — ${node.display_name}`;
+  if (activeNode && activeNode.file_path === node.file_path) {
+    colAuthDoc = currentDoc;
+  } else if (isTauri() && activeWorkspace) {
+    const content = await invoke<string>("read_http_file", {
+      path: `${activeWorkspace}/${node.file_path}`,
+    });
+    colAuthDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+  } else {
+    colAuthDoc = previewDocs[node.file_path] || currentDoc;
+  }
+  colAuthDraftHeaders = [...(colAuthDoc.collection_auth ?? [])];
+  const sel = $<HTMLSelectElement>("colAuthTypeSelect");
+  const mode = detectAuthMode(colAuthDraftHeaders);
+  sel.value = mode;
+  renderAuthFieldsInto(
+    $("colAuthFields"),
+    () => colAuthDraftHeaders,
+    mode,
+    (next) => {
+      colAuthDraftHeaders = next;
+    },
+    "col"
+  );
+  $("collectionAuthModal").classList.remove("hidden");
+}
+
+$<HTMLSelectElement>("colAuthTypeSelect").onchange = () => {
+  const mode = $<HTMLSelectElement>("colAuthTypeSelect").value;
+  colAuthDraftHeaders = initAuthHeadersForMode(colAuthDraftHeaders, mode);
+  renderAuthFieldsInto(
+    $("colAuthFields"),
+    () => colAuthDraftHeaders,
+    mode,
+    (next) => {
+      colAuthDraftHeaders = next;
+    },
+    "col"
+  );
+};
+
+$("saveColAuthBtn").onclick = async () => {
+  if (!colAuthDoc || !colAuthTargetNode) return;
+  colAuthDoc.collection_auth = colAuthDraftHeaders;
+  if (isTauri() && activeWorkspace) {
+    const updated = await invoke<string>("serialize_http_content", { parsed: colAuthDoc });
+    await invoke("save_http_file", {
+      path: `${activeWorkspace}/${colAuthTargetNode.file_path}`,
+      content: updated,
+    });
+  }
+  if (activeNode && activeNode.file_path === colAuthTargetNode.file_path) {
+    currentDoc.collection_auth = colAuthDraftHeaders;
+    renderAuthPanel(getActiveReq());
+    updateRequestPreview();
+  }
+  $("collectionAuthModal").classList.add("hidden");
+  showToast("Collection Auth saved");
+};
 
 function renderHeadersCount(req: ParsedRequest) {
   $("headersCount").textContent = req.headers.length ? `(${req.headers.length})` : "";
@@ -1054,6 +1209,7 @@ function renderSidebarTree() {
       const items: HTMLElement[] = [
         makeCtxBtn("▶ Run Collection", () => runCollectionModal(node)),
         makeCtxBtn("+ New Request", () => addRequestToCollection(node)),
+        makeCtxBtn("🔑 Collection Auth", () => openCollectionAuthModal(node)),
         makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
         makeCtxSep(),
         makeCtxBtn("Export Collection (.bid)", () =>
@@ -1699,27 +1855,13 @@ urlInput.addEventListener("blur", hideUrlTooltip);
 
 authTypeSelect.onchange = () => {
   const req = getActiveReq();
-  req.headers = req.headers.filter(([k]) => {
-    const lk = k.toLowerCase();
-    return (
-      lk !== "authorization" &&
-      lk !== "x-api-key" &&
-      !lk.startsWith("x-auth-") &&
-      !lk.startsWith("x-oauth2-") &&
-      !lk.startsWith("x-digest-") &&
-      !lk.startsWith("x-aws-")
-    );
-  });
   const mode = authTypeSelect.value;
-  if (mode === "bearer") req.headers.push(["Authorization", "Bearer "]);
-  else if (mode === "basic") req.headers.push(["Authorization", "Basic Og=="]);
-  else if (mode === "apikey") req.headers.push(["X-API-Key", ""]);
-  else if (mode === "oauth2") req.headers.push(["X-Auth-Type", "OAuth2"]);
-  else if (mode === "digest") req.headers.push(["X-Auth-Type", "Digest"]);
-  else if (mode === "awssigv4") {
-    req.headers.push(["X-Auth-Type", "AWS-SigV4"]);
-    req.headers.push(["X-Aws-Region", "us-east-1"]);
-    req.headers.push(["X-Aws-Service", "execute-api"]);
+  if (mode === "inherit") {
+    req.inherit_auth = true;
+    req.headers = stripAuthHeaders(req.headers);
+  } else {
+    req.inherit_auth = false;
+    req.headers = initAuthHeadersForMode(req.headers, mode);
   }
   renderAuthPanel(req);
   renderHeadersCount(req);

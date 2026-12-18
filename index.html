@@ -175,6 +175,7 @@
                   <label>Type</label>
                   <select id="authTypeSelect" class="select">
                     <option value="none">No Auth</option>
+                    <option value="inherit">Inherit from Collection</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="basic">Basic Auth</option>
                     <option value="apikey">API Key</option>
@@ -465,6 +466,33 @@
           </div>
         </div>
         <div id="mockRoutesList" class="git-changes-list"></div>
+      </div>
+    </div>
+
+    <!-- Collection Auth Modal -->
+    <div id="collectionAuthModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="collectionAuthTitle">Collection Auth</h3>
+          <button class="icon-btn close-modal" data-modal="collectionAuthModal">✕</button>
+        </div>
+        <div class="auth-row">
+          <label>Type</label>
+          <select id="colAuthTypeSelect" class="select">
+            <option value="none">No Auth</option>
+            <option value="bearer">Bearer Token</option>
+            <option value="basic">Basic Auth</option>
+            <option value="apikey">API Key</option>
+            <option value="oauth2">OAuth 2.0</option>
+            <option value="digest">Digest Auth</option>
+            <option value="awssigv4">AWS SigV4</option>
+          </select>
+        </div>
+        <div id="colAuthFields" class="auth-fields"></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost close-modal" data-modal="collectionAuthModal">Cancel</button>
+          <button id="saveColAuthBtn" class="btn btn-primary" type="button">Save Collection Auth</button>
+        </div>
       </div>
     </div>
 
