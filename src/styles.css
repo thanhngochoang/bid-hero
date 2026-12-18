@@ -684,7 +684,7 @@ html, body, #app {
   font-weight: 700;
 }
 
-.btn-send {
+.btn.btn-send {
   background: var(--accent);
   border: 1px solid var(--accent);
   color: #fff;
@@ -693,7 +693,10 @@ html, body, #app {
   border-radius: 6px;
   cursor: pointer;
 }
-.btn-send:hover { background: var(--accent-hover); }
+.btn.btn-send:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
 
 /* Builder Tabs */
 .builder-tabs {

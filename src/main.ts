@@ -1488,13 +1488,14 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   }
 
   const reqMeta = node.requests[reqIndex];
-  if (reqMeta?.author) {
+  if (reqMeta?.author && !node.is_draft) {
     const timePart = reqMeta.updated_at ? ` · ${reqMeta.updated_at}` : "";
     reqAuthorBadge.innerHTML = `${avatarHtml(reqMeta.author, reqMeta.author_email)}<span>${reqMeta.author}${timePart}</span>`;
     reqAuthorBadge.classList.remove("hidden");
   } else {
     reqAuthorBadge.classList.add("hidden");
   }
+  $("moveDraftToColBtn").classList.toggle("hidden", !node.is_draft);
 
   renderVisualBuilder();
   renderSidebarTree();
@@ -2204,6 +2205,11 @@ $("newDraftBtn").onclick = async () => {
 };
 
 $("saveFileBtn").onclick = saveCurrentCollection;
+$("moveDraftToColBtn").onclick = () => {
+  if (activeNode && activeNode.is_draft) {
+    openSaveTargetModal({ node: activeNode, reqIndex: activeRequestIndex });
+  }
+};
 $("sendBtn").onclick = sendActiveRequest;
 $("copyRespBtn").onclick = async () => {
   await navigator.clipboard.writeText(responseBody.textContent || "");
