@@ -1336,7 +1336,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
     e.stopPropagation();
     const items: HTMLElement[] = [
       makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
-      makeCtxBtn("+ Add Variant", () => addVariantToRequest(node, req.index)),
+      makeCtxBtn("Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("Duplicate", () => duplicateRequestInNode(node, req.index)),
       makeCtxSep(),
       makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true),
