@@ -3,6 +3,7 @@ name = "bid-hero"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+description = "Lightweight, offline-first API client built with Rust & Tauri. Git-friendly Postman & Bruno alternative using native .http files."
 
 [lib]
 name = "bid_hero_lib"

@@ -9,7 +9,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/thanhngochoang/bid-hero?style=flat)](https://github.com/thanhngochoang/bid-hero/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/thanhngochoang/bid-hero)](https://github.com/thanhngochoang/bid-hero/issues)
 
-A lightweight, offline-first, cross-platform desktop API client built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly alternative to Postman and Bruno that stores collections natively as standard **`.http`** files with zero cloud lock-in.
+**BidHero** is a lightweight, offline-first, cross-platform **API client** built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly **alternative to Postman, Insomnia, and Bruno**, BidHero stores collections natively as standard **`.http` files** with zero cloud lock-in—supporting **REST, GraphQL, gRPC, WebSocket, SSE, and MQTT**, plus **cURL import**, **OpenAPI**, **OAuth 2.0 / Digest / AWS SigV4**, **Collection Runner**, and a built-in **Mock Server** on macOS, Windows, and Linux.
 
 ---
 
