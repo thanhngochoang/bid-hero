@@ -1334,35 +1334,13 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
   row.oncontextmenu = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const targetCols = treeNodes.filter((n) => !n.is_draft && n.file_path !== node.file_path);
     const items: HTMLElement[] = [
       makeCtxBtn("View Raw .http", () => openRawModalForNode(node)),
       makeCtxBtn("+ Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("Duplicate", () => duplicateRequestInNode(node, req.index)),
+      makeCtxSep(),
+      makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true),
     ];
-    items.push(makeCtxSep());
-    items.push(
-      makeCtxBtn("📁 Move to Collection...", () =>
-        openSaveTargetModal({ node, reqIndex: req.index })
-      )
-    );
-    if (targetCols.length > 0) {
-      const lbl = document.createElement("div");
-      lbl.className = "ctx-label";
-      lbl.textContent = "Quick Move";
-      items.push(lbl);
-      for (const tgt of targetCols) {
-        items.push(
-          makeCtxBtn(`→ ${tgt.display_name}`, () =>
-            handleMoveRequest(node.file_path, req.index, tgt.file_path, node.is_draft)
-          )
-        );
-      }
-    }
-    items.push(makeCtxSep());
-    items.push(
-      makeCtxBtn("Delete Request", () => deleteRequestFromNode(node, req.index), true)
-    );
     showContextMenu(e.clientX, e.clientY, items);
   };
 
