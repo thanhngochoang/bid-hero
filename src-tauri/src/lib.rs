@@ -331,74 +331,7 @@ async fn oauth2_pkce_authorize(
         full_auth_url.push_str(&format!("&scope={s}"));
     }
 
-    #[tauri::command]
-async fn run_collection(
-    workspace_path: String,
-    rel_file: String,
-    active_env: Option<String>,
-) -> Result<collection_runner::CollectionRunReport, String> {
-    collection_runner::run_collection_file(
-        &PathBuf::from(workspace_path),
-        &rel_file,
-        active_env.as_deref(),
-    )
-    .await
-}
-
-#[tauri::command]
-async fn start_mock(
-    state: tauri::State<'_, MockServerState>,
-    workspace_path: String,
-    port: u16,
-) -> Result<MockStatusDto, String> {
-    {
-        let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-        if let Some(mut existing) = guard.take() {
-            existing.stop();
-        }
-    }
-    let handle = mock_server::start_mock_server(&PathBuf::from(workspace_path), port).await?;
-    let dto = MockStatusDto {
-        running: true,
-        port: Some(handle.port),
-        routes: handle.routes.clone(),
-    };
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    *guard = Some(handle);
-    Ok(dto)
-}
-
-#[tauri::command]
-fn stop_mock(state: tauri::State<'_, MockServerState>) -> Result<MockStatusDto, String> {
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    if let Some(mut existing) = guard.take() {
-        existing.stop();
-    }
-    Ok(MockStatusDto {
-        running: false,
-        port: None,
-        routes: vec![],
-    })
-}
-
-#[tauri::command]
-fn get_mock_status(state: tauri::State<'_, MockServerState>) -> Result<MockStatusDto, String> {
-    let guard = state.0.lock().map_err(|e| e.to_string())?;
-    match &*guard {
-        Some(h) => Ok(MockStatusDto {
-            running: true,
-            port: Some(h.port),
-            routes: h.routes.clone(),
-        }),
-        None => Ok(MockStatusDto {
-            running: false,
-            port: None,
-            routes: vec![],
-        }),
-    }
-}
-
-#[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(&full_auth_url).spawn();
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("cmd")

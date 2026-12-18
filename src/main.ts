@@ -1,112 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
-
-interface SavedWorkspace {
-  name: string;
-  path: string;
-  local_only?: boolean;
-}
-
-interface CollectionRequestItem {
-  index: number;
-  name: string;
-  method: string;
-  url: string;
-  author?: string | null;
-  author_email?: string | null;
-  updated_at?: string | null;
-}
-
-interface GitChangedFile {
-  status: string;
-  path: string;
-  last_author?: string | null;
-  last_author_email?: string | null;
-  updated_at?: string | null;
-}
-
-interface GitRepoInfo {
-  is_git_repo: boolean;
-  branch: string;
-  user_name: string;
-  user_email: string;
-  remote_url: string;
-  ahead?: number;
-  behind?: number;
-  changed_count?: number;
-}
-
-interface CollectionNode {
-  display_name: string;
-  file_path: string;
-  is_draft: boolean;
-  requests: CollectionRequestItem[];
-}
-
-interface AssertionOutcome {
-  rule: string;
-  passed: boolean;
-  detail: string;
-}
-
-interface ParsedRequest {
-  index: number;
-  name: string;
-  method: string;
-  url: string;
-  protocol: string;
-  headers: [string, string][];
-  body: string | null;
-  start_line: number;
-  asserts?: string[];
-  extracts?: [string, string][];
-}
-
-interface ParsedHttpFile {
-  file_vars: Record<string, string>;
-  requests: ParsedRequest[];
-}
-
-interface ExecutionResult {
-  status: number;
-  status_text: string;
-  elapsed_ms: number;
-  size_bytes: number;
-  headers: [string, string][];
-  body: string;
-  assertions?: AssertionOutcome[];
-  extracted_vars?: Record<string, string>;
-}
-
-interface CollectionRunReport {
-  collection_name: string;
-  total: number;
-  passed: number;
-  failed: number;
-  total_elapsed_ms: number;
-  steps: {
-    index: number;
-    name: string;
-    method: string;
-    url: string;
-    status?: number | null;
-    elapsed_ms: number;
-    passed: boolean;
-    error?: string | null;
-    assertions: AssertionOutcome[];
-    extracted_vars: Record<string, string>;
-  }[];
-}
-
-interface MockStatusDto {
-  running: boolean;
-  port?: number | null;
-  routes: { method: string; path: string; collection: string; name: string }[];
-}
-
-interface AppSettings {
-  theme: string;
-  drafts_dir: string | null;
-}
+import type {
+  AppSettings,
+  AssertionOutcome,
+  CollectionNode,
+  CollectionRequestItem,
+  CollectionRunReport,
+  ExecutionResult,
+  FormFieldRow,
+  GitChangedFile,
+  GitRepoInfo,
+  MockStatusDto,
+  ParsedHttpFile,
+  ParsedRequest,
+  SavedWorkspace,
+} from "./types";
+import {
+  $,
+  avatarHtml,
+  buildUrlWithQuery,
+  getVariantBaseName,
+  interpolateText,
+  normalizeEnvMap,
+  parseQueryFromUrl,
+  serializeDocLocal,
+} from "./utils/format";
+import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
+import { renderKVTable as renderKVTableCore } from "./components/KVTable";
+import { attachDragOrClick } from "./components/PanelResizer";
+import { showToast } from "./components/Toast";
 
 const isTauri = () =>
   Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
@@ -191,8 +112,6 @@ const previewDocs: Record<string, ParsedHttpFile> = {
 
 let currentDoc: ParsedHttpFile = previewDocs["users.http"];
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
 const workspaceTrigger = $<HTMLButtonElement>("workspaceTrigger");
 const workspaceTriggerLabel = $<HTMLSpanElement>("workspaceTriggerLabel");
 const workspaceMenu = $<HTMLDivElement>("workspaceMenu");
@@ -258,13 +177,6 @@ function resolveVarsMap(): Record<string, string> {
   return out;
 }
 
-function interpolateText(text: string, vars: Record<string, string>): string {
-  return text.replace(/\{\{([^}]+)\}\}/g, (full, key: string) => {
-    const k = key.trim();
-    return k in vars ? vars[k] : full;
-  });
-}
-
 function updateRequestPreview() {
   const req = getActiveReq();
   const vars = resolveVarsMap();
@@ -288,12 +200,6 @@ function updateRequestPreview() {
     lines.push(interpolateText(req.body, vars));
   }
   requestPreviewPane.textContent = lines.join("\n");
-}
-
-interface FormFieldRow {
-  key: string;
-  kind: "text" | "file";
-  value: string;
 }
 
 const MULTIPART_BOUNDARY = "BidHeroBoundary";
@@ -629,26 +535,6 @@ document.addEventListener("keydown", (e) => {
   }
 }, true);
 
-function serializeDocLocal(doc: ParsedHttpFile): string {
-  const lines: string[] = [];
-  const varKeys = Object.keys(doc.file_vars).sort();
-  if (varKeys.length > 0) {
-    for (const k of varKeys) lines.push(`@${k} = ${doc.file_vars[k]}`);
-    lines.push("");
-  }
-  doc.requests.forEach((req, idx) => {
-    if (idx > 0) lines.push("");
-    lines.push(`### ${req.name || `${req.method} ${req.url}`}`);
-    lines.push(`${req.method} ${req.url}`);
-    for (const [k, v] of req.headers) lines.push(`${k}: ${v}`);
-    if (req.body && req.body.trim()) {
-      lines.push("");
-      lines.push(req.body.trim());
-    }
-  });
-  return lines.join("\n") + "\n";
-}
-
 async function openRawModalForNode(node: CollectionNode) {
   let raw = "";
   if (isTauri() && activeWorkspace) {
@@ -661,37 +547,6 @@ async function openRawModalForNode(node: CollectionNode) {
   $("rawModalTitle").textContent = node.file_path;
   $("rawModalContent").textContent = raw;
   $("rawModal").classList.remove("hidden");
-}
-
-function hideContextMenu() {
-  contextMenu.classList.add("hidden");
-}
-
-function showContextMenu(x: number, y: number, items: HTMLElement[]) {
-  contextMenu.innerHTML = "";
-  items.forEach((el) => contextMenu.appendChild(el));
-  contextMenu.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
-  contextMenu.style.top = `${Math.min(y, window.innerHeight - 260)}px`;
-  contextMenu.classList.remove("hidden");
-}
-
-function makeCtxBtn(label: string, onClick: () => void, danger = false): HTMLButtonElement {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "ctx-item" + (danger ? " ctx-danger" : "");
-  b.textContent = label;
-  b.onclick = (e) => {
-    e.stopPropagation();
-    hideContextMenu();
-    onClick();
-  };
-  return b;
-}
-
-function makeCtxSep(): HTMLDivElement {
-  const d = document.createElement("div");
-  d.className = "ctx-sep";
-  return d;
 }
 
 async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
@@ -744,13 +599,6 @@ async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
   showToast("Request duplicated");
 }
 
-function showToast(msg: string) {
-  const t = $("toast");
-  t.textContent = msg;
-  t.classList.remove("hidden");
-  setTimeout(() => t.classList.add("hidden"), 2600);
-}
-
 function getActiveReq(): ParsedRequest {
   if (currentDoc.requests.length === 0) {
     currentDoc.requests.push({
@@ -768,30 +616,6 @@ function getActiveReq(): ParsedRequest {
   return currentDoc.requests[activeRequestIndex];
 }
 
-function parseQueryFromUrl(url: string): [string, [string, string][]] {
-  const qIdx = url.indexOf("?");
-  if (qIdx === -1) return [url, []];
-  const base = url.slice(0, qIdx);
-  const queryStr = url.slice(qIdx + 1);
-  if (!queryStr) return [base, []];
-  const pairs: [string, string][] = queryStr.split("&").map((part) => {
-    const eq = part.indexOf("=");
-    if (eq === -1) return [decodeURIComponent(part), ""];
-    return [decodeURIComponent(part.slice(0, eq)), decodeURIComponent(part.slice(eq + 1))];
-  });
-  return [base, pairs];
-}
-
-function buildUrlWithQuery(baseUrl: string, params: [string, string][]): string {
-  const [base] = parseQueryFromUrl(baseUrl);
-  const nonEmpty = params.filter(([k]) => k.trim() !== "");
-  if (nonEmpty.length === 0) return base;
-  const qs = nonEmpty
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-    .join("&");
-  return `${base}?${qs}`;
-}
-
 function renderKVTable(
   containerId: string,
   rows: [string, string][],
@@ -799,50 +623,9 @@ function renderKVTable(
   valPlaceholder: string,
   onChange: (next: [string, string][]) => void
 ) {
-  const container = $(containerId);
-  container.innerHTML = "";
-  if (rows.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-hint";
-    empty.textContent = "No items yet.";
-    container.appendChild(empty);
-    return;
-  }
-
-  rows.forEach(([k, v], idx) => {
-    const row = document.createElement("div");
-    row.className = "kv-row";
-
-    const kIn = document.createElement("input");
-    kIn.className = "kv-input";
-    kIn.placeholder = keyPlaceholder;
-    kIn.value = k;
-    kIn.oninput = () => {
-      rows[idx][0] = kIn.value;
-      onChange(rows);
-    };
-
-    const vIn = document.createElement("input");
-    vIn.className = "kv-input";
-    vIn.placeholder = valPlaceholder;
-    vIn.value = v;
-    vIn.oninput = () => {
-      rows[idx][1] = vIn.value;
-      onChange(rows);
-    };
-
-    const del = document.createElement("button");
-    del.className = "icon-btn";
-    del.textContent = "✕";
-    del.onclick = () => {
-      rows.splice(idx, 1);
-      onChange(rows);
-      renderVisualBuilder();
-    };
-
-    row.append(kIn, vIn, del);
-    container.appendChild(row);
-  });
+  renderKVTableCore(containerId, rows, keyPlaceholder, valPlaceholder, onChange, () =>
+    renderVisualBuilder()
+  );
 }
 
 function renderAuthPanel(req: ParsedRequest) {
@@ -1116,29 +899,6 @@ function renderVisualBuilder() {
   updateRequestPreview();
 }
 
-function avatarColor(name: string): string {
-  const palette = ["#2563eb", "#7c3aed", "#db2777", "#ea580c", "#16a34a", "#0891b2"];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
-  return palette[Math.abs(hash) % palette.length];
-}
-
-function avatarHtml(name: string, email?: string | null): string {
-  const parts = name.trim().split(/\s+/);
-  const initials =
-    parts.length >= 2
-      ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
-      : name.slice(0, 2).toUpperCase();
-  const bg = avatarColor(name);
-  let ghImg = "";
-  if (email && email.endsWith("@users.noreply.github.com")) {
-    const local = email.split("@")[0];
-    const ghUser = local.includes("+") ? local.split("+")[1] : local;
-    ghImg = `<img src="https://avatars.githubusercontent.com/${encodeURIComponent(ghUser)}?size=40" alt="" onerror="this.remove()" />`;
-  }
-  return `<span class="avatar" style="background:${bg}" title="${name}${email ? ` <${email}>` : ""}">${initials}${ghImg}</span>`;
-}
-
 function buildPreviewTree(): CollectionNode[] {
   return Object.entries(previewDocs).map(([file_path, doc]) => ({
     display_name: file_path.replace(/\.http\.tmp$/, "").replace(/\.http$/, ""),
@@ -1162,11 +922,6 @@ function buildPreviewTree(): CollectionNode[] {
 
 const collapsedCollections = new Set<string>();
 const collapsedVariants = new Set<string>();
-
-function getVariantBaseName(name: string): string {
-  const m = name.match(/^(.*?)\s*(?:\([^)]+\)|::\s*.+)$/);
-  return m ? m[1].trim() : name.trim();
-}
 
 async function addVariantToRequest(node: CollectionNode, reqIndex: number) {
   const makeVariant = (orig: ParsedRequest, newIndex: number): ParsedRequest => {
@@ -2385,17 +2140,6 @@ $("importAsCollectionBtn").onclick = async () => {
 let envModalData: Record<string, Record<string, string>> = {};
 let envModalActiveName = "";
 
-function normalizeEnvMap(rawObj: Record<string, Record<string, unknown>>): Record<string, Record<string, string>> {
-  const out: Record<string, Record<string, string>> = {};
-  for (const [envName, vars] of Object.entries(rawObj || {})) {
-    out[envName] = {};
-    for (const [k, v] of Object.entries(vars || {})) {
-      out[envName][k] = typeof v === "string" ? v : JSON.stringify(v);
-    }
-  }
-  return out;
-}
-
 function renderEnvModalUI() {
   const envSelectEl = $<HTMLSelectElement>("envNameSelect");
   const names = Object.keys(envModalData).sort();
@@ -2905,38 +2649,6 @@ function applyPanelStates() {
       document.documentElement.style.setProperty("--split-right", `${1 - ratio}fr`);
     }
   }
-}
-
-function attachDragOrClick(
-  btn: HTMLElement,
-  onClick: () => void,
-  onDrag: (e: MouseEvent) => void
-) {
-  btn.addEventListener("mousedown", (startEv) => {
-    if (startEv.button !== 0) return;
-    startEv.preventDefault();
-    const startX = startEv.clientX;
-    const startY = startEv.clientY;
-    let moved = false;
-    btn.classList.add("dragging");
-
-    const onMove = (moveEv: MouseEvent) => {
-      if (Math.abs(moveEv.clientX - startX) > 3 || Math.abs(moveEv.clientY - startY) > 3) {
-        moved = true;
-      }
-      if (moved) onDrag(moveEv);
-    };
-
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      btn.classList.remove("dragging");
-      if (!moved) onClick();
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  });
 }
 
 attachDragOrClick(

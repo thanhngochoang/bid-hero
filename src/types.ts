@@ -1,0 +1,113 @@
+export interface SavedWorkspace {
+  name: string;
+  path: string;
+  local_only?: boolean;
+}
+
+export interface CollectionRequestItem {
+  index: number;
+  name: string;
+  method: string;
+  url: string;
+  author?: string | null;
+  author_email?: string | null;
+  updated_at?: string | null;
+}
+
+export interface GitChangedFile {
+  status: string;
+  path: string;
+  last_author?: string | null;
+  last_author_email?: string | null;
+  updated_at?: string | null;
+}
+
+export interface GitRepoInfo {
+  is_git_repo: boolean;
+  branch: string;
+  user_name: string;
+  user_email: string;
+  remote_url: string;
+  ahead?: number;
+  behind?: number;
+  changed_count?: number;
+}
+
+export interface CollectionNode {
+  display_name: string;
+  file_path: string;
+  is_draft: boolean;
+  requests: CollectionRequestItem[];
+}
+
+export interface AssertionOutcome {
+  rule: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ParsedRequest {
+  index: number;
+  name: string;
+  method: string;
+  url: string;
+  protocol: string;
+  headers: [string, string][];
+  body: string | null;
+  start_line: number;
+  asserts?: string[];
+  extracts?: [string, string][];
+}
+
+export interface ParsedHttpFile {
+  file_vars: Record<string, string>;
+  requests: ParsedRequest[];
+}
+
+export interface ExecutionResult {
+  status: number;
+  status_text: string;
+  elapsed_ms: number;
+  size_bytes: number;
+  headers: [string, string][];
+  body: string;
+  assertions?: AssertionOutcome[];
+  extracted_vars?: Record<string, string>;
+}
+
+export interface CollectionRunReport {
+  collection_name: string;
+  total: number;
+  passed: number;
+  failed: number;
+  total_elapsed_ms: number;
+  steps: {
+    index: number;
+    name: string;
+    method: string;
+    url: string;
+    status?: number | null;
+    elapsed_ms: number;
+    passed: boolean;
+    error?: string | null;
+    assertions: AssertionOutcome[];
+    extracted_vars: Record<string, string>;
+  }[];
+}
+
+export interface MockStatusDto {
+  running: boolean;
+  port?: number | null;
+  routes: { method: string; path: string; collection: string; name: string }[];
+}
+
+export interface AppSettings {
+  theme: string;
+  drafts_dir: string | null;
+}
+
+export interface FormFieldRow {
+  key: string;
+  kind: "text" | "file";
+  value: string;
+}
