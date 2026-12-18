@@ -128,3 +128,9 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
 - **Linux (`ubuntu-22.04`)**: `.deb`, `.AppImage`
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
