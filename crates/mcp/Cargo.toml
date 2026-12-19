@@ -1,0 +1,16 @@
+[package]
+name = "bid-hero-mcp"
+version = "1.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "MCP (Model Context Protocol) stdio server for BidHero: let AI agents inspect, generate, and run .http API collections offline."
+
+[[bin]]
+name = "bid-hero-mcp"
+path = "src/main.rs"
+
+[dependencies]
+http-client-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
