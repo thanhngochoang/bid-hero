@@ -111,8 +111,12 @@ fn move_request(
 }
 
 #[tauri::command]
-fn get_environments(workspace_path: String) -> env::LoadedEnvironments {
-    env::load_environments(&PathBuf::from(workspace_path))
+fn get_environments(workspace_path: String, file_path: Option<String>) -> env::LoadedEnvironments {
+    let root = PathBuf::from(workspace_path);
+    match file_path {
+        Some(file) => env::load_environments_for_file(&root, &PathBuf::from(file)),
+        None => env::load_environments(&root),
+    }
 }
 
 #[tauri::command]
@@ -161,9 +165,11 @@ fn serialize_http_content(parsed: http_file::ParsedHttpFile) -> String {
 #[tauri::command]
 async fn execute_http_request(
     workspace_path: Option<String>,
+    file_path: Option<String>,
     active_env: Option<String>,
     content: String,
     request_index: usize,
+    globals: Option<std::collections::HashMap<String, String>>,
 ) -> Result<runner::ExecutionResult, String> {
     let parsed = http_file::parse_http_file(&content);
     let req = parsed
@@ -171,14 +177,15 @@ async fn execute_http_request(
         .get(request_index)
         .ok_or_else(|| "Không tìm thấy request để chạy".to_string())?;
     let ws_root = workspace_path.map(PathBuf::from);
-    runner::execute_request(
-        ws_root.as_deref(),
-        active_env.as_deref(),
-        &parsed.file_vars,
-        &parsed.collection_auth,
-        req,
-    )
-    .await
+    let file = file_path.map(PathBuf::from);
+    let globals = globals.unwrap_or_default();
+    let ctx = runner::RequestContext {
+        workspace_root: ws_root.as_deref(),
+        file_path: file.as_deref(),
+        active_env: active_env.as_deref(),
+        globals: &globals,
+    };
+    runner::execute_request_in(&ctx, &parsed.file_vars, &parsed.collection_auth, req).await
 }
 
 #[tauri::command]

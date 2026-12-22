@@ -1,7 +1,8 @@
 use crate::{
     auth::{build_digest_header, fetch_oauth2_client_credentials, sign_aws_sigv4},
-    env::{interpolate, load_environments, resolve_var_map},
+    env::{interpolate, load_environments, load_environments_for_file, resolve_var_map},
     http_file::{ParsedRequest, RequestProtocol},
+    script::run_response_handler,
     tests_engine::{evaluate_assertions, extract_variables, AssertionOutcome},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path, time::Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExecutionResult {
     pub status: u16,
     pub status_text: String,
@@ -20,8 +21,23 @@ pub struct ExecutionResult {
     pub is_json: bool,
     #[serde(default)]
     pub assertions: Vec<AssertionOutcome>,
+    /// Variables captured by `# @extract` rules and `client.global.set(...)` in a response handler.
     #[serde(default)]
     pub extracted_vars: HashMap<String, String>,
+    /// Lines written by the response handler with `client.log(...)`.
+    #[serde(default)]
+    pub logs: Vec<String>,
+}
+
+/// Where a request runs: its workspace, the `.http` file it lives in (whose folder may hold
+/// its own `http-client.env.json`), the selected environment, and session globals set by
+/// earlier response handlers.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestContext<'a> {
+    pub workspace_root: Option<&'a Path>,
+    pub file_path: Option<&'a Path>,
+    pub active_env: Option<&'a str>,
+    pub globals: &'a HashMap<String, String>,
 }
 
 /// Merge collection-level auth headers into a request when `req.inherit_auth` is enabled.
@@ -59,10 +75,34 @@ pub async fn execute_request(
     collection_auth: &[(String, String)],
     req: &ParsedRequest,
 ) -> Result<ExecutionResult, String> {
-    let envs = workspace_root
-        .map(load_environments)
-        .unwrap_or_default();
-    let vars = resolve_var_map(&envs, active_env, file_vars);
+    let globals = HashMap::new();
+    let ctx = RequestContext {
+        workspace_root,
+        file_path: None,
+        active_env,
+        globals: &globals,
+    };
+    execute_request_in(&ctx, file_vars, collection_auth, req).await
+}
+
+/// Execute a request within `ctx`. Variables resolve in this order, later wins:
+/// environment, file-level `@var`s, session globals (values captured at runtime). Afterwards the `# @assert` rules
+/// and the JetBrains response handler run; values the handler stores with
+/// `client.global.set` come back in `extracted_vars`.
+pub async fn execute_request_in(
+    ctx: &RequestContext<'_>,
+    file_vars: &HashMap<String, String>,
+    collection_auth: &[(String, String)],
+    req: &ParsedRequest,
+) -> Result<ExecutionResult, String> {
+    let envs = match (ctx.workspace_root, ctx.file_path) {
+        (Some(root), Some(file)) => load_environments_for_file(root, file),
+        (Some(root), None) => load_environments(root),
+        _ => Default::default(),
+    };
+    let mut scoped_vars = file_vars.clone();
+    scoped_vars.extend(ctx.globals.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let vars = resolve_var_map(&envs, ctx.active_env, &scoped_vars);
 
     let url = interpolate(&req.url, &vars);
     let effective_headers = resolve_effective_headers(req, collection_auth);
@@ -84,6 +124,15 @@ pub async fn execute_request(
 
     result.assertions = evaluate_assertions(&req.asserts, &result);
     result.extracted_vars = extract_variables(&req.extracts, &result);
+
+    if let Some(script) = req.response_handler.as_deref().filter(|s| !s.trim().is_empty()) {
+        let mut handler_globals = ctx.globals.clone();
+        handler_globals.extend(result.extracted_vars.clone());
+        let outcome = run_response_handler(script, &result, &handler_globals);
+        result.assertions.extend(outcome.tests);
+        result.extracted_vars.extend(outcome.globals);
+        result.logs = outcome.logs;
+    }
     Ok(result)
 }
 
@@ -272,6 +321,7 @@ async fn run_http(
         is_json,
         assertions: vec![],
         extracted_vars: HashMap::new(),
+        logs: Vec::new(),
     })
 }
 
@@ -328,6 +378,7 @@ async fn run_websocket(url: &str, initial_msg: Option<&str>) -> Result<Execution
         is_json: false,
         assertions: vec![],
         extracted_vars: HashMap::new(),
+        logs: Vec::new(),
     })
 }
 
@@ -387,6 +438,7 @@ async fn run_sse(url: &str, headers: &[(String, String)]) -> Result<ExecutionRes
         is_json: false,
         assertions: vec![],
         extracted_vars: HashMap::new(),
+        logs: Vec::new(),
     })
 }
 
@@ -459,6 +511,7 @@ async fn run_mqtt(url_str: &str, body: Option<&str>) -> Result<ExecutionResult, 
         is_json: false,
         assertions: vec![],
         extracted_vars: HashMap::new(),
+        logs: Vec::new(),
     })
 }
 
@@ -512,6 +565,7 @@ async fn run_grpc(
             is_json,
             assertions: vec![],
             extracted_vars: HashMap::new(),
+            logs: Vec::new(),
         })
     } else {
         Err(String::from_utf8_lossy(&output.stderr).to_string())

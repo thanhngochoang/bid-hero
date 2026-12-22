@@ -28,6 +28,12 @@ pub struct ParsedRequest {
     pub extracts: Vec<(String, String)>,
     #[serde(default)]
     pub inherit_auth: bool,
+    /// JetBrains response handler script: the JavaScript between `> {%` and `%}`.
+    #[serde(default)]
+    pub response_handler: Option<String>,
+    /// Comment lines that precede the request line, kept so a save does not drop them.
+    #[serde(default)]
+    pub comments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,9 +98,24 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
         blocks.push((current_start, current_title, current_lines));
     }
 
-    for (req_idx, (start_line, title, block_lines)) in blocks.into_iter().enumerate() {
-        if let Some(req) = parse_block(req_idx, start_line, title, &block_lines, &mut file_vars) {
-            requests.push(req);
+    // Comment-only blocks (a file preamble, a `####` banner) have no request of their own:
+    // carry their text onto the next request so saving the file does not drop it.
+    let mut pending_comments: Vec<String> = Vec::new();
+    for (start_line, title, block_lines) in blocks {
+        match parse_block(requests.len(), start_line, title.clone(), &block_lines, &mut file_vars) {
+            Some(mut req) => {
+                if !pending_comments.is_empty() {
+                    pending_comments.append(&mut req.comments);
+                    req.comments = std::mem::take(&mut pending_comments);
+                }
+                requests.push(req);
+            }
+            None => {
+                if !title.is_empty() {
+                    pending_comments.push(format!("# {title}"));
+                }
+                pending_comments.extend(leading_comments(&block_lines));
+            }
         }
     }
 
@@ -133,6 +154,10 @@ pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
             req.name.clone()
         };
         out.push_str(&format!("### {title}\n"));
+        for comment in &req.comments {
+            out.push_str(comment);
+            out.push('\n');
+        }
         out.push_str(&format!("{} {}\n", req.method, req.url));
 
         for (k, v) in &req.headers {
@@ -157,9 +182,96 @@ pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
                 out.push('\n');
             }
         }
+
+        if let Some(handler) = &req.response_handler {
+            out.push_str(&format!("\n> {{%\n{handler}\n%}}\n"));
+        }
     }
 
     out
+}
+
+fn is_test_directive(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    ["# @assert ", "// @assert ", "# @extract ", "// @extract "]
+        .iter()
+        .any(|p| lower.starts_with(p))
+        || lower == "# @auth inherit"
+}
+
+fn is_comment(trimmed: &str) -> bool {
+    trimmed.starts_with('#') || trimmed.starts_with("//")
+}
+
+/// Comment lines at the top of a block, before its request line. Test directives are
+/// left out: they are stored and written back separately.
+fn leading_comments(lines: &[&str]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .take_while(|t| t.is_empty() || is_comment(t) || (t.starts_with('@') && t.contains('=')))
+        .filter(|t| is_comment(t) && !is_test_directive(t))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Split a request line `METHOD URL [HTTP/x.y]` into method and URL. The URL may contain
+/// spaces (`?filter=userName eq "x"`); a line without a method is a GET.
+fn parse_request_line(trimmed: &str) -> (String, String) {
+    let without_version = match trimmed.rsplit_once(char::is_whitespace) {
+        Some((rest, last)) if last.to_ascii_uppercase().starts_with("HTTP/") => rest.trim_end(),
+        _ => trimmed,
+    };
+    match without_version.split_once(char::is_whitespace) {
+        Some((first, rest)) if first.chars().all(|c| c.is_ascii_alphabetic()) => {
+            (first.to_uppercase(), rest.trim().to_string())
+        }
+        _ => ("GET".to_string(), without_version.to_string()),
+    }
+}
+
+/// Split the lines after the headers into the request body and an optional
+/// `> {% ... %}` response handler. `<> previous-response` reference lines are dropped.
+fn split_body_and_handler(lines: &[&str]) -> (Vec<String>, Option<String>) {
+    let mut body = Vec::new();
+    let mut handler: Option<String> = None;
+    let mut iter = lines.iter();
+
+    while let Some(line) = iter.next() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("<> ") {
+            continue;
+        }
+        let Some(after_open) = trimmed
+            .strip_prefix('>')
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix("{%"))
+        else {
+            body.push(line.to_string());
+            continue;
+        };
+
+        let mut script = String::new();
+        if let Some((inner, _)) = after_open.split_once("%}") {
+            script.push_str(inner);
+        } else {
+            script.push_str(after_open);
+            for next in iter.by_ref() {
+                script.push('\n');
+                if let Some((inner, _)) = next.split_once("%}") {
+                    script.push_str(inner);
+                    break;
+                }
+                script.push_str(next);
+            }
+        }
+        let cleaned = script.trim_matches(|c| c == '\n' || c == '\r').trim_end().to_string();
+        if !cleaned.trim().is_empty() {
+            handler = Some(cleaned);
+        }
+    }
+
+    (body, handler)
 }
 
 fn parse_block(
@@ -194,16 +306,7 @@ fn parse_block(
             }
         }
         // Request line: METHOD URL [HTTP/1.1]
-        let mut parts = trimmed.split_whitespace();
-        let first = parts.next()?;
-        if let Some(second) = parts.next() {
-            method = first.to_uppercase();
-            url = second.to_string();
-        } else {
-            // URL only -> default GET
-            method = "GET".to_string();
-            url = first.to_string();
-        }
+        (method, url) = parse_request_line(trimmed);
         iter.next();
         break;
     }
@@ -219,6 +322,10 @@ fn parse_block(
             iter.next();
             break;
         }
+        if trimmed.starts_with('>') || trimmed.starts_with("<>") {
+            // Response handler / response reference right after the headers.
+            break;
+        }
         if trimmed.starts_with('#') || trimmed.starts_with("//") {
             iter.next();
             continue;
@@ -229,8 +336,10 @@ fn parse_block(
         iter.next();
     }
 
-    let body_lines: Vec<&str> = iter
-        .copied()
+    let rest: Vec<&str> = iter.copied().collect();
+    let (body_lines, response_handler) = split_body_and_handler(&rest);
+    let body_lines: Vec<String> = body_lines
+        .into_iter()
         .filter(|l| {
             let t = l.trim();
             !t.starts_with("# @assert ")
@@ -299,6 +408,8 @@ fn parse_block(
         asserts,
         extracts,
         inherit_auth,
+        response_handler,
+        comments: leading_comments(lines),
     })
 }
 
