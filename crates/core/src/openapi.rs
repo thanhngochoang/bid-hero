@@ -86,6 +86,8 @@ pub fn import_openapi_spec(workspace_root: &Path, raw_spec: &str) -> Result<Vec<
                 asserts: vec![],
                 extracts: vec![],
                 inherit_auth: false,
+                response_handler: None,
+                comments: Vec::new(),
             });
         }
     }

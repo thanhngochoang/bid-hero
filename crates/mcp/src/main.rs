@@ -311,6 +311,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
         "run_request" => {
             let ws = resolve_workspace(args, cfg).ok();
             let active_env = args.get("active_env").and_then(|v| v.as_str());
+            let mut file_path = None;
             let content = if let Some(inline) = args.get("http_content").and_then(|v| v.as_str()) {
                 inline.to_string()
             } else {
@@ -321,7 +322,10 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                     .get("rel_file")
                     .and_then(|v| v.as_str())
                     .ok_or("Provide either rel_file or http_content")?;
-                fs::read_to_string(resolve_rel_path(ws_path, rel)).map_err(|e| e.to_string())?
+                let full = resolve_rel_path(ws_path, rel);
+                let raw = fs::read_to_string(&full).map_err(|e| e.to_string())?;
+                file_path = Some(full);
+                raw
             };
             let parsed = http_file::parse_http_file(&content);
             let idx = args
@@ -332,14 +336,16 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                 .requests
                 .get(idx)
                 .ok_or_else(|| format!("Request index {idx} not found"))?;
-            let res = runner::execute_request(
-                ws.as_deref(),
+            let globals = std::collections::HashMap::new();
+            let ctx = runner::RequestContext {
+                workspace_root: ws.as_deref(),
+                file_path: file_path.as_deref(),
                 active_env,
-                &parsed.file_vars,
-                &parsed.collection_auth,
-                req,
-            )
-            .await?;
+                globals: &globals,
+            };
+            let res =
+                runner::execute_request_in(&ctx, &parsed.file_vars, &parsed.collection_auth, req)
+                    .await?;
             serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
         }
         "run_collection" => {

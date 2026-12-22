@@ -1,0 +1,51 @@
+### Sample API — manual test scenarios
+#
+# Syntax: JetBrains HTTP Client. Pick the `local` environment; values come from
+# the http-client.env.json that sits NEXT TO this file, not the workspace root.
+
+###############################################################################
+# 0. Resolve the tenant
+###############################################################################
+
+GET {{adminApi}}/api/v2/tenants
+Authorization: Bearer {{adminToken}}
+
+> {%
+    client.test("tenants returned", function () {
+        client.assert(response.status === 200, "unexpected status " + response.status);
+        client.assert(response.body.items.length > 0, "no tenants visible to this admin");
+    });
+
+    var TENANT_NAME = "";
+    var tenant = TENANT_NAME
+        ? response.body.items.find(function (t) { return t.name === TENANT_NAME; })
+        : response.body.items[0];
+
+    client.global.set("tenantId", tenant.id);
+    client.log("tenantId = " + tenant.id + "  (" + tenant.name + ")");
+%}
+
+
+### 1. Create a token
+POST {{adminApi}}/api/v2/tokens
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "comment": "local manual testing",
+  "tenantId": "{{tenantId}}"
+}
+
+> {%
+    client.test("token created", function () {
+        client.assert(response.status === 200 || response.status === 201, "unexpected status " + response.status);
+        client.assert(response.body.jwt !== undefined, "no jwt in response");
+    });
+    client.global.set("apiToken", response.body.jwt);
+%}
+
+
+### 2. Filter by userName (the space-separated filter is part of the URL)
+# Requires request 1 to have run first.
+GET {{api}}/api/Users?filter=userName eq "john.doe@example.com"
+Authorization: Bearer {{apiToken}}

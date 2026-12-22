@@ -1,6 +1,6 @@
 use crate::{
     http_file::parse_http_file,
-    runner::execute_request,
+    runner::{execute_request_in, RequestContext},
     tests_engine::AssertionOutcome,
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub struct CollectionStepResult {
     pub error: Option<String>,
     pub assertions: Vec<AssertionOutcome>,
     pub extracted_vars: HashMap<String, String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,22 +42,21 @@ pub async fn run_collection_file(
     let raw = fs::read_to_string(&full).map_err(|e| format!("Failed to read {rel_file}: {e}"))?;
     let parsed = parse_http_file(&raw);
 
-    let mut chained_vars = parsed.file_vars.clone();
+    // Values captured by earlier steps (`# @extract`, `client.global.set`) feed later ones.
+    let mut chained_vars: HashMap<String, String> = HashMap::new();
     let mut steps = Vec::new();
     let mut passed_count = 0usize;
     let mut failed_count = 0usize;
     let started = Instant::now();
 
     for req in &parsed.requests {
-        match execute_request(
-            Some(workspace_root),
+        let ctx = RequestContext {
+            workspace_root: Some(workspace_root),
+            file_path: Some(&full),
             active_env,
-            &chained_vars,
-            &parsed.collection_auth,
-            req,
-        )
-        .await
-        {
+            globals: &chained_vars,
+        };
+        match execute_request_in(&ctx, &parsed.file_vars, &parsed.collection_auth, req).await {
             Ok(res) => {
                 for (k, v) in &res.extracted_vars {
                     chained_vars.insert(k.clone(), v.clone());
@@ -78,6 +79,7 @@ pub async fn run_collection_file(
                     error: None,
                     assertions: res.assertions,
                     extracted_vars: res.extracted_vars,
+                    logs: res.logs,
                 });
             }
             Err(err) => {
@@ -93,6 +95,7 @@ pub async fn run_collection_file(
                     error: Some(err),
                     assertions: vec![],
                     extracted_vars: HashMap::new(),
+                    logs: Vec::new(),
                 });
             }
         }

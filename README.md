@@ -32,7 +32,7 @@
   - **Auth**: `No Auth`, `Bearer Token`, `Basic Auth`, `API Key`, `OAuth 2.0`, `Digest Auth`, and `AWS SigV4`.
   - **Headers**: Key-value header editor with variable support.
   - **Body**: `none`, `JSON`, `form-data` (multipart with file uploads), `x-www-form-urlencoded`, `GraphQL`, and `raw`.
-  - **Tests**: Pre-request / post-response test scripts and assertions with pass/fail badges in the response panel.
+  - **Tests**: `# @assert` / `# @extract` rules and JetBrains-style `> {% ... %}` response handlers (`client.test`, `client.assert`, `client.global.set`), with pass/fail badges in the response panel.
   - **Variables**: File-level `@var = value` definitions.
 - **Variable Autocomplete & Live Preview**: Type `{{` in URL, Params, Auth, Headers, or Body fields to autocomplete Environment and Collection variables with live value previews. Hover the URL bar or open the **Request** tab in the right panel to inspect the resolved request.
 

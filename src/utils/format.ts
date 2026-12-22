@@ -6,6 +6,15 @@ export function $<T extends HTMLElement = HTMLElement>(id: string): T {
   return el as T;
 }
 
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function interpolateText(text: string, vars: Record<string, string>): string {
   return text.replace(/\{\{([^}]+)\}\}/g, (full, key: string) => {
     const k = key.trim();
@@ -25,12 +34,16 @@ export function serializeDocLocal(doc: ParsedHttpFile): string {
   doc.requests.forEach((req, idx) => {
     if (idx > 0) lines.push("");
     lines.push(`### ${req.name || `${req.method} ${req.url}`}`);
+    for (const c of req.comments ?? []) lines.push(c);
     lines.push(`${req.method} ${req.url}`);
     for (const [k, v] of req.headers) lines.push(`${k}: ${v}`);
     if (req.inherit_auth) lines.push("# @auth inherit");
     if (req.body && req.body.trim()) {
       lines.push("");
       lines.push(req.body.trim());
+    }
+    if (req.response_handler && req.response_handler.trim()) {
+      lines.push("", "> {%", req.response_handler, "%}");
     }
   });
   return lines.join("\n") + "\n";
