@@ -601,12 +601,18 @@ async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
     const content = await invoke<string>("read_http_file", {
       path: resolveFilePath(node.file_path),
     });
-    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
     doc.requests.splice(reqIndex, 1);
     if (node.is_draft && doc.requests.length === 0) {
       await invoke("delete_http_file", { path: resolveFilePath(node.file_path) });
     } else {
-      const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+      const updated = await invoke<string>("serialize_http_content", {
+        parsed: doc,
+        filePath: node.file_path,
+      });
       await invoke("save_http_file", {
         path: resolveFilePath(node.file_path),
         content: updated,
@@ -627,11 +633,17 @@ async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
     const content = await invoke<string>("read_http_file", {
       path: resolveFilePath(node.file_path),
     });
-    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
     const orig = doc.requests[reqIndex];
     if (!orig) return;
     doc.requests.push({ ...orig, index: doc.requests.length, name: `${orig.name} (copy)` });
-    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    const updated = await invoke<string>("serialize_http_content", {
+      parsed: doc,
+      filePath: node.file_path,
+    });
     await invoke("save_http_file", {
       path: resolveFilePath(node.file_path),
       content: updated,
@@ -984,7 +996,10 @@ async function openCollectionAuthModal(node: CollectionNode) {
     const content = await invoke<string>("read_http_file", {
       path: `${activeWorkspace}/${node.file_path}`,
     });
-    colAuthDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    colAuthDoc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
   } else {
     colAuthDoc = previewDocs[node.file_path] || currentDoc;
   }
@@ -1022,7 +1037,10 @@ $("saveColAuthBtn").onclick = async () => {
   if (!colAuthDoc || !colAuthTargetNode) return;
   colAuthDoc.collection_auth = colAuthDraftHeaders;
   if (isTauri() && activeWorkspace) {
-    const updated = await invoke<string>("serialize_http_content", { parsed: colAuthDoc });
+    const updated = await invoke<string>("serialize_http_content", {
+      parsed: colAuthDoc,
+      filePath: colAuthTargetNode.file_path,
+    });
     await invoke("save_http_file", {
       path: `${activeWorkspace}/${colAuthTargetNode.file_path}`,
       content: updated,
@@ -1146,11 +1164,17 @@ async function addVariantToRequest(node: CollectionNode, reqIndex: number) {
     const content = await invoke<string>("read_http_file", {
       path: resolveFilePath(node.file_path),
     });
-    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
     const orig = doc.requests[reqIndex];
     if (!orig) return;
     doc.requests.push(makeVariant(orig, doc.requests.length));
-    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    const updated = await invoke<string>("serialize_http_content", {
+      parsed: doc,
+      filePath: node.file_path,
+    });
     await invoke("save_http_file", {
       path: resolveFilePath(node.file_path),
       content: updated,
@@ -1433,7 +1457,10 @@ async function addRequestToCollection(node: CollectionNode) {
     const content = await invoke<string>("read_http_file", {
       path: `${activeWorkspace}/${node.file_path}`,
     });
-    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
     doc.requests.push({
       index: doc.requests.length,
       name: `Request ${doc.requests.length + 1}`,
@@ -1444,7 +1471,10 @@ async function addRequestToCollection(node: CollectionNode) {
       body: null,
       start_line: 0,
     });
-    const updated = await invoke<string>("serialize_http_content", { parsed: doc });
+    const updated = await invoke<string>("serialize_http_content", {
+      parsed: doc,
+      filePath: node.file_path,
+    });
     await invoke("save_http_file", {
       path: `${activeWorkspace}/${node.file_path}`,
       content: updated,
@@ -1476,7 +1506,10 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
     const content = await invoke<string>("read_http_file", {
       path: resolveFilePath(node.file_path),
     });
-    currentDoc = await invoke<ParsedHttpFile>("parse_http_content", { content });
+    currentDoc = await invoke<ParsedHttpFile>("parse_http_content", {
+      content,
+      filePath: node.file_path,
+    });
     if (fileChanged) await refreshEnvironments();
   } else {
     currentDoc = previewDocs[node.file_path];
@@ -1813,11 +1846,17 @@ $("confirmSaveTargetBtn").onclick = async () => {
     let targetDoc: ParsedHttpFile = { file_vars: {}, collection_auth: [], requests: [] };
     if (target !== "__new__") {
       const existing = await invoke<string>("read_http_file", { path: resolveFilePath(relPath) });
-      targetDoc = await invoke<ParsedHttpFile>("parse_http_content", { content: existing });
+      targetDoc = await invoke<ParsedHttpFile>("parse_http_content", {
+        content: existing,
+        filePath: relPath,
+      });
     }
     const newIndex = targetDoc.requests.length;
     targetDoc.requests.push({ ...req, index: newIndex });
-    const serialized = await invoke<string>("serialize_http_content", { parsed: targetDoc });
+    const serialized = await invoke<string>("serialize_http_content", {
+      parsed: targetDoc,
+      filePath: relPath,
+    });
     await invoke("save_http_file", { path: resolveFilePath(relPath), content: serialized });
     await loadWorkspaceContents();
     const savedNode = treeNodes.find((n) => n.file_path === relPath);
@@ -1850,7 +1889,10 @@ async function saveCurrentCollection() {
     return showToast("Saved (preview)");
   }
 
-  const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
+  const content = await invoke<string>("serialize_http_content", {
+    parsed: currentDoc,
+    filePath: activeNode.file_path,
+  });
   await invoke("save_http_file", {
     path: resolveFilePath(activeNode.file_path),
     content,
@@ -1885,7 +1927,10 @@ async function sendActiveRequest() {
   }
 
   try {
-    const content = await invoke<string>("serialize_http_content", { parsed: currentDoc });
+    const content = await invoke<string>("serialize_http_content", {
+      parsed: currentDoc,
+      filePath: activeNode?.file_path ?? null,
+    });
     const res = await invoke<ExecutionResult>("execute_http_request", {
       workspacePath: activeWorkspace,
       filePath: activeNode ? resolveFilePath(activeNode.file_path) : null,
@@ -2324,18 +2369,18 @@ $("browseOpenApiBtn").onclick = async () => {
 
 $("runImportOpenApiBtn").onclick = async () => {
   const raw = $<HTMLTextAreaElement>("openapiInput").value.trim();
-  if (!raw) return showToast("Paste an OpenAPI JSON/YAML spec first");
+  if (!raw) return showToast("Paste JSON/YAML content or load a file first");
   if (!isTauri() || !activeWorkspace) {
-    return showToast("Open a workspace in desktop app to import OpenAPI");
+    return showToast("Open a workspace in desktop app to import JSON/YAML");
   }
   try {
-    const created = await invoke<string[]>("import_openapi", {
+    const created = await invoke<string[]>("import_external_file", {
       workspacePath: activeWorkspace,
-      rawSpec: raw,
+      rawContent: raw,
     });
     $("openapiModal").classList.add("hidden");
     await loadWorkspaceContents();
-    showToast(`Imported ${created.length} collection(s)`);
+    showToast(`Imported ${created.length} file(s): ${created.join(", ")}`);
   } catch (e) {
     showToast(String(e));
   }
@@ -2782,6 +2827,8 @@ async function openSettingsModal() {
   $<HTMLSelectElement>("themeSelect").value = appSettings.theme || "dark";
   $<HTMLInputElement>("draftsDirInput").value = appSettings.drafts_dir || "";
   $<HTMLInputElement>("localOnlyCheckbox").checked = isActiveWorkspaceLocalOnly();
+  const activeWsObj = workspaces.find((w) => w.path === activeWorkspace);
+  $<HTMLSelectElement>("workspaceFormatSelect").value = activeWsObj?.format || "http";
   $("settingsModal").classList.remove("hidden");
 }
 
@@ -2801,6 +2848,7 @@ $("saveSettingsBtn").onclick = async () => {
   const theme = $<HTMLSelectElement>("themeSelect").value;
   const rawDir = $<HTMLInputElement>("draftsDirInput").value.trim();
   const localOnly = $<HTMLInputElement>("localOnlyCheckbox").checked;
+  const wsFormat = $<HTMLSelectElement>("workspaceFormatSelect").value as "http" | "bru" | "json" | "yaml" | "auto";
   appSettings = {
     theme,
     drafts_dir: rawDir || null,
@@ -2816,15 +2864,22 @@ $("saveSettingsBtn").onclick = async () => {
         path: activeWorkspace,
         localOnly,
       });
+      workspaces = await invoke<SavedWorkspace[]>("set_workspace_format", {
+        path: activeWorkspace,
+        format: wsFormat,
+      });
     }
     await loadWorkspaceContents();
   } else {
     if (workspaces.length === 0) {
-      workspaces = [{ name: "preview", path: "/preview", local_only: localOnly }];
+      workspaces = [{ name: "preview", path: "/preview", local_only: localOnly, format: wsFormat }];
       activeWorkspace = "/preview";
     } else {
       const ws = workspaces.find((w) => w.path === activeWorkspace);
-      if (ws) ws.local_only = localOnly;
+      if (ws) {
+        ws.local_only = localOnly;
+        ws.format = wsFormat;
+      }
     }
     renderGitBadge();
   }

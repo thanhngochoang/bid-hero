@@ -3,6 +3,7 @@ pub mod bid_bundle;
 pub mod collection_runner;
 pub mod curl;
 pub mod env;
+pub mod external_import;
 pub mod git;
 pub mod http_file;
 pub mod mock_server;

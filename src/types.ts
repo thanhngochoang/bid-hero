@@ -2,6 +2,7 @@ export interface SavedWorkspace {
   name: string;
   path: string;
   local_only?: boolean;
+  format?: "http" | "bru" | "json" | "yaml" | "auto";
 }
 
 export interface CollectionRequestItem {

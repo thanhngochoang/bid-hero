@@ -121,6 +121,16 @@ defineLightElement(
         </div>
       </div>
       <div class="field-group">
+        <label>Workspace Collection Format</label>
+        <select id="workspaceFormatSelect" class="select">
+          <option value="http">.http (Default)</option>
+          <option value="bru">.bru (Bruno)</option>
+          <option value="json">.json (Postman / JSON)</option>
+          <option value="yaml">.yaml / .yml (OpenAPI / Insomnia / YAML)</option>
+          <option value="auto">Auto (.http + .bru + .json + .yaml)</option>
+        </select>
+      </div>
+      <div class="field-group">
         <label class="checkbox-row">
           <input id="localOnlyCheckbox" type="checkbox" />
           <span>Local-only Workspace (exclude <code>.http</code> & env via <code>.git/info/exclude</code>, no Git tracking)</span>
@@ -135,13 +145,13 @@ defineLightElement(
   <div id="openapiModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Import OpenAPI (JSON / YAML)</h3>
+        <h3>Import JSON / YAML</h3>
         <button class="icon-btn close-modal" data-modal="openapiModal">✕</button>
       </div>
-      <textarea id="openapiInput" class="modal-textarea" placeholder="Paste OpenAPI 3.x JSON or YAML spec here..."></textarea>
+      <textarea id="openapiInput" class="modal-textarea" placeholder="Paste Postman Collection/Env, Insomnia JSON/YAML, OpenAPI 3.x, or request JSON/YAML here..."></textarea>
       <div class="modal-actions">
         <button id="browseOpenApiBtn" class="btn btn-secondary" type="button">Load File...</button>
-        <button id="runImportOpenApiBtn" class="btn btn-primary" type="button">Import Collections</button>
+        <button id="runImportOpenApiBtn" class="btn btn-primary" type="button">Import to Workspace</button>
       </div>
     </div>
   </div>

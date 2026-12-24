@@ -1,6 +1,6 @@
 use http_client_core::{
-    auth, bid_bundle, collection_runner, curl, env, git, http_file, mock_server, openapi, runner,
-    workspace,
+    auth, bid_bundle, collection_runner, curl, env, external_import, git, http_file, mock_server,
+    openapi, runner, workspace,
 };
 use std::{fs, path::PathBuf, sync::Mutex};
 
@@ -56,6 +56,14 @@ fn set_workspace_local_only(
     local_only: bool,
 ) -> Result<Vec<workspace::SavedWorkspace>, String> {
     workspace::set_workspace_local_only(&path, local_only).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_workspace_format(
+    path: String,
+    format: workspace::WorkspaceFormat,
+) -> Result<Vec<workspace::SavedWorkspace>, String> {
+    workspace::set_workspace_format(&path, format).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -153,13 +161,13 @@ fn convert_curl(curl_cmd: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn parse_http_content(content: String) -> http_file::ParsedHttpFile {
-    http_file::parse_http_file(&content)
+fn parse_http_content(content: String, file_path: Option<String>) -> http_file::ParsedHttpFile {
+    external_import::parse_collection_for_path(file_path.as_deref(), &content)
 }
 
 #[tauri::command]
-fn serialize_http_content(parsed: http_file::ParsedHttpFile) -> String {
-    http_file::serialize_http_file(&parsed)
+fn serialize_http_content(parsed: http_file::ParsedHttpFile, file_path: Option<String>) -> String {
+    external_import::serialize_collection_for_path(file_path.as_deref(), &parsed)
 }
 
 #[tauri::command]
@@ -171,7 +179,7 @@ async fn execute_http_request(
     request_index: usize,
     globals: Option<std::collections::HashMap<String, String>>,
 ) -> Result<runner::ExecutionResult, String> {
-    let parsed = http_file::parse_http_file(&content);
+    let parsed = external_import::parse_collection_for_path(file_path.as_deref(), &content);
     let req = parsed
         .requests
         .get(request_index)
@@ -294,7 +302,12 @@ fn import_bid_bundle(workspace_path: String, bid_path: String) -> Result<Vec<Str
 
 #[tauri::command]
 fn import_openapi(workspace_path: String, raw_spec: String) -> Result<Vec<String>, String> {
-    openapi::import_openapi_spec(&PathBuf::from(workspace_path), &raw_spec)
+    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_spec)
+}
+
+#[tauri::command]
+fn import_external_file(workspace_path: String, raw_content: String) -> Result<Vec<String>, String> {
+    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_content)
 }
 
 #[tauri::command]
@@ -500,6 +513,7 @@ pub fn run() {
             export_bid_bundle,
             import_bid_bundle,
             import_openapi,
+            import_external_file,
             generate_docs,
             oauth2_fetch_token,
             oauth2_pkce_authorize,
@@ -509,6 +523,7 @@ pub fn run() {
             get_mock_status,
             add_workspace,
             set_workspace_local_only,
+            set_workspace_format,
             remove_workspace,
             list_workspace_files,
             get_workspace_tree,
