@@ -2285,18 +2285,18 @@ $("browseOpenApiBtn").onclick = async () => {
 
 $("runImportOpenApiBtn").onclick = async () => {
   const raw = $<HTMLTextAreaElement>("openapiInput").value.trim();
-  if (!raw) return showToast("Paste an OpenAPI JSON/YAML spec first");
+  if (!raw) return showToast("Paste JSON/YAML content or load a file first");
   if (!isTauri() || !activeWorkspace) {
-    return showToast("Open a workspace in desktop app to import OpenAPI");
+    return showToast("Open a workspace in desktop app to import JSON/YAML");
   }
   try {
-    const created = await invoke<string[]>("import_openapi", {
+    const created = await invoke<string[]>("import_external_file", {
       workspacePath: activeWorkspace,
-      rawSpec: raw,
+      rawContent: raw,
     });
     $("openapiModal").classList.add("hidden");
     await loadWorkspaceContents();
-    showToast(`Imported ${created.length} collection(s)`);
+    showToast(`Imported ${created.length} file(s): ${created.join(", ")}`);
   } catch (e) {
     showToast(String(e));
   }

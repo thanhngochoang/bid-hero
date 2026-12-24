@@ -22,8 +22,8 @@ defineLightElement(
       <div id="importSplitGroup" class="split-btn-group">
         <button id="importCurlBtn" class="btn btn-primary split-main" type="button">Import<span class="import-suffix"> cURL</span></button>
         <button id="importSplitTrigger" class="btn btn-primary split-arrow" type="button" aria-haspopup="menu" aria-expanded="false" title="More import formats">▾</button>
-        <div id="importSplitMenu" class="method-menu hidden" style="left:0;right:auto;min-width:195px;">
-          <button type="button" id="openOpenApiBtn" class="ctx-item">Import OpenAPI (JSON/YAML)</button>
+        <div id="importSplitMenu" class="method-menu hidden" style="left:0;right:auto;min-width:240px;">
+          <button type="button" id="openOpenApiBtn" class="ctx-item">Import JSON / YAML (Postman, Insomnia, OpenAPI)</button>
           <button type="button" id="importBidBtn" class="ctx-item">Import Collection (.bid)</button>
         </div>
       </div>

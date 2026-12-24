@@ -1,6 +1,6 @@
 use http_client_core::{
-    auth, bid_bundle, collection_runner, curl, env, git, http_file, mock_server, openapi, runner,
-    workspace,
+    auth, bid_bundle, collection_runner, curl, env, external_import, git, http_file, mock_server,
+    openapi, runner, workspace,
 };
 use std::{fs, path::PathBuf, sync::Mutex};
 
@@ -287,7 +287,12 @@ fn import_bid_bundle(workspace_path: String, bid_path: String) -> Result<Vec<Str
 
 #[tauri::command]
 fn import_openapi(workspace_path: String, raw_spec: String) -> Result<Vec<String>, String> {
-    openapi::import_openapi_spec(&PathBuf::from(workspace_path), &raw_spec)
+    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_spec)
+}
+
+#[tauri::command]
+fn import_external_file(workspace_path: String, raw_content: String) -> Result<Vec<String>, String> {
+    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_content)
 }
 
 #[tauri::command]
@@ -493,6 +498,7 @@ pub fn run() {
             export_bid_bundle,
             import_bid_bundle,
             import_openapi,
+            import_external_file,
             generate_docs,
             oauth2_fetch_token,
             oauth2_pkce_authorize,
