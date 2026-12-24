@@ -124,9 +124,10 @@ defineLightElement(
         <label>Workspace Collection Format</label>
         <select id="workspaceFormatSelect" class="select">
           <option value="http">.http (Default)</option>
+          <option value="bru">.bru (Bruno)</option>
           <option value="json">.json (Postman / JSON)</option>
           <option value="yaml">.yaml / .yml (OpenAPI / Insomnia / YAML)</option>
-          <option value="auto">Auto (.http + .json + .yaml)</option>
+          <option value="auto">Auto (.http + .bru + .json + .yaml)</option>
         </select>
       </div>
       <div class="field-group">

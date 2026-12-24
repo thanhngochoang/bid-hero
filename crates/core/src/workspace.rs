@@ -41,6 +41,7 @@ pub struct WorkspaceEntry {
 pub enum WorkspaceFormat {
     #[default]
     Http,
+    Bru,
     Json,
     Yaml,
     Auto,
@@ -284,10 +285,12 @@ fn matches_workspace_format(name_str: &str, format: WorkspaceFormat) -> bool {
     let lower = name_str.to_lowercase();
     match format {
         WorkspaceFormat::Http => lower.ends_with(".http"),
+        WorkspaceFormat::Bru => lower.ends_with(".bru"),
         WorkspaceFormat::Json => lower.ends_with(".json") && !is_ignored_json(&lower),
         WorkspaceFormat::Yaml => lower.ends_with(".yaml") || lower.ends_with(".yml"),
         WorkspaceFormat::Auto => {
             lower.ends_with(".http")
+                || lower.ends_with(".bru")
                 || (lower.ends_with(".json") && !is_ignored_json(&lower))
                 || lower.ends_with(".yaml")
                 || lower.ends_with(".yml")
@@ -414,6 +417,7 @@ pub fn get_workspace_tree(
         let display_name = name_source
             .strip_suffix(".http.tmp")
             .or_else(|| name_source.strip_suffix(".http"))
+            .or_else(|| name_source.strip_suffix(".bru"))
             .or_else(|| name_source.strip_suffix(".json"))
             .or_else(|| name_source.strip_suffix(".yaml"))
             .or_else(|| name_source.strip_suffix(".yml"))

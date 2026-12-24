@@ -198,10 +198,12 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
     })
 }
 
-/// Parse collection content based on file extension (`.http`/`.http.tmp` vs `.json` vs `.yaml`/`.yml`).
+/// Parse collection content based on file extension (`.http`/`.http.tmp`, `.bru`, `.json`, `.yaml`/`.yml`).
 pub fn parse_collection_for_path(file_path: Option<&str>, content: &str) -> ParsedHttpFile {
     let lower = file_path.unwrap_or("").to_lowercase();
-    if lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml") {
+    if lower.ends_with(".bru") {
+        parse_bru_to_parsed_file(content)
+    } else if lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml") {
         parse_json_or_yaml_to_parsed_file(content).unwrap_or_else(|_| ParsedHttpFile {
             file_vars: HashMap::new(),
             collection_auth: vec![],
@@ -212,16 +214,210 @@ pub fn parse_collection_for_path(file_path: Option<&str>, content: &str) -> Pars
     }
 }
 
-/// Serialize a `ParsedHttpFile` into `.http`, `.json`, or `.yaml`/`.yml` depending on `file_path`.
+/// Serialize a `ParsedHttpFile` into `.http`, `.bru`, `.json`, or `.yaml`/`.yml` depending on `file_path`.
 pub fn serialize_collection_for_path(file_path: Option<&str>, parsed: &ParsedHttpFile) -> String {
     let lower = file_path.unwrap_or("").to_lowercase();
-    if lower.ends_with(".json") {
+    if lower.ends_with(".bru") {
+        serialize_parsed_to_bru(parsed)
+    } else if lower.ends_with(".json") {
         serde_json::to_string_pretty(parsed).unwrap_or_else(|_| serialize_http_file(parsed))
     } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
         serde_yaml::to_string(parsed).unwrap_or_else(|_| serialize_http_file(parsed))
     } else {
         serialize_http_file(parsed)
     }
+}
+
+/// Parse a Bruno `.bru` request file into `ParsedHttpFile`.
+pub fn parse_bru_to_parsed_file(raw: &str) -> ParsedHttpFile {
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current_name: Option<String> = None;
+    let mut current_lines: Vec<String> = Vec::new();
+    let mut depth: i32 = 0;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if current_name.is_none() {
+            if let Some(head) = trimmed.strip_suffix('{') {
+                current_name = Some(head.trim().to_lowercase());
+                current_lines.clear();
+                depth = 1;
+            }
+            continue;
+        }
+        let opens = line.chars().filter(|&c| c == '{').count() as i32;
+        let closes = line.chars().filter(|&c| c == '}').count() as i32;
+        depth += opens - closes;
+        if depth <= 0 {
+            if let Some(bname) = current_name.take() {
+                blocks.push((bname, std::mem::take(&mut current_lines)));
+            }
+            depth = 0;
+        } else {
+            current_lines.push(line.to_string());
+        }
+    }
+
+    let kv_pairs = |lines: &[String]| -> Vec<(String, String)> {
+        lines
+            .iter()
+            .filter_map(|l| {
+                let t = l.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    return None;
+                }
+                let (k, v) = t.split_once(':')?;
+                Some((k.trim().to_string(), v.trim().to_string()))
+            })
+            .collect()
+    };
+
+    let mut req_name = String::new();
+    let mut method = "GET".to_string();
+    let mut url = "https://example.com".to_string();
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut body: Option<String> = None;
+    let mut file_vars: HashMap<String, String> = HashMap::new();
+
+    for (bname, blines) in blocks {
+        if bname == "meta" {
+            for (k, v) in kv_pairs(&blines) {
+                if k == "name" {
+                    req_name = v;
+                }
+            }
+        } else if matches!(
+            bname.as_str(),
+            "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "ws" | "grpc"
+        ) {
+            method = if bname == "ws" {
+                "WEBSOCKET".to_string()
+            } else {
+                bname.to_uppercase()
+            };
+            for (k, v) in kv_pairs(&blines) {
+                if k == "url" {
+                    url = v;
+                }
+            }
+        } else if bname == "headers" {
+            for (k, v) in kv_pairs(&blines) {
+                let key = k.strip_prefix('~').unwrap_or(&k).trim().to_string();
+                if !k.starts_with('~') {
+                    headers.push((key, v));
+                }
+            }
+        } else if bname == "auth:bearer" {
+            for (k, v) in kv_pairs(&blines) {
+                if k == "token" {
+                    headers.push(("Authorization".to_string(), format!("Bearer {v}")));
+                }
+            }
+        } else if bname == "auth:apikey" {
+            let mut key = String::from("X-API-Key");
+            let mut val = String::new();
+            for (k, v) in kv_pairs(&blines) {
+                if k == "key" {
+                    key = v;
+                } else if k == "value" {
+                    val = v;
+                }
+            }
+            headers.push((key, val));
+        } else if bname == "body:json" || bname == "body:text" || bname == "body:graphql" {
+            let text = blines
+                .iter()
+                .map(|l| l.strip_prefix("  ").unwrap_or(l))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                body = Some(text);
+                if bname == "body:json"
+                    && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+                {
+                    headers.push(("Content-Type".to_string(), "application/json".to_string()));
+                }
+            }
+        } else if bname == "vars" || bname == "vars:pre-request" {
+            for (k, v) in kv_pairs(&blines) {
+                file_vars.insert(k, v);
+            }
+        }
+    }
+
+    if req_name.is_empty() {
+        req_name = format!("{method} {url}");
+    }
+
+    ParsedHttpFile {
+        file_vars,
+        collection_auth: vec![],
+        requests: vec![ParsedRequest {
+            index: 0,
+            name: req_name,
+            protocol: if method == "WEBSOCKET" {
+                RequestProtocol::WebSocket
+            } else if method == "GRPC" {
+                RequestProtocol::Grpc
+            } else {
+                RequestProtocol::Http
+            },
+            method,
+            url,
+            headers,
+            body,
+            start_line: 0,
+            asserts: vec![],
+            extracts: vec![],
+            inherit_auth: false,
+        }],
+    }
+}
+
+/// Serialize the first request in `ParsedHttpFile` into Bruno `.bru` syntax.
+pub fn serialize_parsed_to_bru(parsed: &ParsedHttpFile) -> String {
+    let Some(req) = parsed.requests.first() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "meta {{\n  name: {}\n  type: http\n  seq: 1\n}}\n\n",
+        req.name
+    ));
+    let m_lower = if req.method == "WEBSOCKET" {
+        "ws".to_string()
+    } else {
+        req.method.to_lowercase()
+    };
+    let body_mode = if req.body.as_ref().is_some_and(|b| !b.trim().is_empty()) {
+        "json"
+    } else {
+        "none"
+    };
+    out.push_str(&format!(
+        "{m_lower} {{\n  url: {}\n  body: {body_mode}\n  auth: none\n}}\n",
+        req.url
+    ));
+    if !req.headers.is_empty() {
+        out.push_str("\nheaders {\n");
+        for (k, v) in &req.headers {
+            out.push_str(&format!("  {k}: {v}\n"));
+        }
+        out.push_str("}\n");
+    }
+    if let Some(b) = &req.body {
+        let trimmed = b.trim();
+        if !trimmed.is_empty() {
+            out.push_str("\nbody:json {\n");
+            for line in trimmed.lines() {
+                out.push_str(&format!("  {line}\n"));
+            }
+            out.push_str("}\n");
+        }
+    }
+    out
 }
 
 /// Import an external API file (JSON or YAML):
@@ -748,5 +944,45 @@ resources:
         assert!(saved.contains("POST https://example.com/login"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_and_serializes_bruno_bru_file() {
+        let bru = r#"meta {
+  name: Create Order
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/orders
+  body: json
+  auth: bearer
+}
+
+headers {
+  X-Client: bidhero
+}
+
+auth:bearer {
+  token: {{jwt}}
+}
+
+body:json {
+  {
+    "item": "camera"
+  }
+}
+"#;
+        let parsed = parse_collection_for_path(Some("orders/create.bru"), bru);
+        assert_eq!(parsed.requests.len(), 1);
+        assert_eq!(parsed.requests[0].name, "Create Order");
+        assert_eq!(parsed.requests[0].method, "POST");
+        assert_eq!(parsed.requests[0].url, "{{baseUrl}}/orders");
+        assert!(parsed.requests[0].headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer {{jwt}}"));
+
+        let out = serialize_collection_for_path(Some("orders/create.bru"), &parsed);
+        assert!(out.contains("post {"));
+        assert!(out.contains("url: {{baseUrl}}/orders"));
     }
 }

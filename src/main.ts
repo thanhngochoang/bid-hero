@@ -2810,7 +2810,7 @@ $("saveSettingsBtn").onclick = async () => {
   const theme = $<HTMLSelectElement>("themeSelect").value;
   const rawDir = $<HTMLInputElement>("draftsDirInput").value.trim();
   const localOnly = $<HTMLInputElement>("localOnlyCheckbox").checked;
-  const wsFormat = $<HTMLSelectElement>("workspaceFormatSelect").value as "http" | "json" | "yaml" | "auto";
+  const wsFormat = $<HTMLSelectElement>("workspaceFormatSelect").value as "http" | "bru" | "json" | "yaml" | "auto";
   appSettings = {
     theme,
     drafts_dir: rawDir || null,
