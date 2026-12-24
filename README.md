@@ -38,12 +38,25 @@
 
 ### Collections, Variants & `.http` Storage
 - **Standard `.http` Files**: Two-way read/write for `.http` files (`###` request blocks, `@var = value`, `http-client.env.json`, `http-client.private.env.json`).
-- **Collections & Request Variants**: Collapse/expand collections, group multiple parameter/payload variants under a request, and organize via Drag & Drop or Right-Click Context Menu (`View Raw .http`, duplicate, move, export).
+- **Multi-Format Workspace Mode**: Configure each workspace in **Settings** to work natively with **`.http`**, **`.bru` (Bruno)**, **`.json`**, **`.yaml`/`.yml`**, or **`Auto`** without forcing file conversion.
+- **Collections & Request Variants**: Collapse/expand collections, group multiple parameter/payload variants under a request, and organize via Drag & Drop or Right-Click Context Menu (`View Raw .http`, duplicate, delete).
 - **Drafts (`*.http.tmp`)**: Scratchpad requests stay local and are automatically gitignored (or stored in a custom Drafts directory configured in **Settings**).
-- **Import & Export**:
-  - Paste any **`curl`** command to convert it into a structured request in Drafts or a Collection.
-  - Import **OpenAPI** specs and auto-generate documentation.
-  - Export/import collections as **`.bid`** archive bundles (`.zip` of `.http` files).
+
+---
+
+## Migrate & Import From Other Tools
+
+BidHero supports migrating from (and reading directly in-place via Workspace Format Settings) the following tools and formats:
+
+| Source Tool / Format | File / Input | Import / Migrate | Native Workspace Mode |
+| --- | --- | --- | --- |
+| **VS Code REST Client / IntelliJ HTTP Client** | `.http`, `http-client.env.json` | Native | Yes (Default) |
+| **Bruno** | `.bru` | Yes (via `Auto` / `.bru`) | Yes (`.bru` / `Auto`) |
+| **Postman** | Collection v2.x (`.json`), Environment (`.json`) | Yes (Import JSON/YAML) | Yes (`.json` / `Auto`) |
+| **Insomnia** | Export (`.json`, `.yaml`, `.yml`) | Yes (Import JSON/YAML) | Yes (`.json` / `.yaml` / `Auto`) |
+| **OpenAPI / Swagger** | 3.x / 2.0 Spec (`.json`, `.yaml`, `.yml`) | Yes (Import JSON/YAML) | Yes (`.json` / `.yaml` / `Auto`) |
+| **cURL** | Chrome DevTools / CLI `curl` command | Yes (`Import cURL`) | — |
+| **BidHero Bundles** | `.bid` (zipped `.http` archive) | Yes (Export / Import `.bid`) | — |
 
 ### Runner, Mock Server & Environments
 - **Collection Runner**: Execute requests in a collection sequentially and inspect aggregated pass/fail results.
