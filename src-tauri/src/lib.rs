@@ -59,6 +59,14 @@ fn set_workspace_local_only(
 }
 
 #[tauri::command]
+fn set_workspace_format(
+    path: String,
+    format: workspace::WorkspaceFormat,
+) -> Result<Vec<workspace::SavedWorkspace>, String> {
+    workspace::set_workspace_format(&path, format).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn remove_workspace(path: String) -> Result<Vec<workspace::SavedWorkspace>, String> {
     workspace::unregister_workspace(&path).map_err(|e| e.to_string())
 }
@@ -149,13 +157,13 @@ fn convert_curl(curl_cmd: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn parse_http_content(content: String) -> http_file::ParsedHttpFile {
-    http_file::parse_http_file(&content)
+fn parse_http_content(content: String, file_path: Option<String>) -> http_file::ParsedHttpFile {
+    external_import::parse_collection_for_path(file_path.as_deref(), &content)
 }
 
 #[tauri::command]
-fn serialize_http_content(parsed: http_file::ParsedHttpFile) -> String {
-    http_file::serialize_http_file(&parsed)
+fn serialize_http_content(parsed: http_file::ParsedHttpFile, file_path: Option<String>) -> String {
+    external_import::serialize_collection_for_path(file_path.as_deref(), &parsed)
 }
 
 #[tauri::command]
@@ -164,8 +172,9 @@ async fn execute_http_request(
     active_env: Option<String>,
     content: String,
     request_index: usize,
+    file_path: Option<String>,
 ) -> Result<runner::ExecutionResult, String> {
-    let parsed = http_file::parse_http_file(&content);
+    let parsed = external_import::parse_collection_for_path(file_path.as_deref(), &content);
     let req = parsed
         .requests
         .get(request_index)
@@ -508,6 +517,7 @@ pub fn run() {
             get_mock_status,
             add_workspace,
             set_workspace_local_only,
+            set_workspace_format,
             remove_workspace,
             list_workspace_files,
             get_workspace_tree,

@@ -27,6 +27,203 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Parse a single JSON or YAML API file (Postman, Insomnia, OpenAPI, or generic requests)
+/// directly into an in-memory `ParsedHttpFile` without converting to `.http` on disk.
+pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, String> {
+    let doc: Value = serde_json::from_str(raw)
+        .or_else(|_| serde_yaml::from_str(raw))
+        .map_err(|e| format!("Invalid JSON/YAML: {e}"))?;
+
+    if doc.get("paths").is_some() || doc.get("openapi").is_some() || doc.get("swagger").is_some() {
+        let base_url = doc
+            .get("servers")
+            .and_then(|s| s.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|s| s.get("url"))
+            .and_then(|u| u.as_str())
+            .unwrap_or("https://api.example.com")
+            .trim_end_matches('/')
+            .to_string();
+        let mut vars = HashMap::new();
+        vars.insert("baseUrl".to_string(), base_url);
+        let mut requests = Vec::new();
+        if let Some(paths) = doc.get("paths").and_then(|p| p.as_object()) {
+            let http_methods = ["get", "post", "put", "patch", "delete", "head", "options"];
+            for (path_str, path_item) in paths {
+                let Some(ops) = path_item.as_object() else { continue };
+                for m in http_methods {
+                    let Some(op) = ops.get(m).and_then(|v| v.as_object()) else { continue };
+                    let summary = op
+                        .get("summary")
+                        .or_else(|| op.get("operationId"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("{} {}", m.to_uppercase(), path_str));
+                    requests.push(ParsedRequest {
+                        index: requests.len(),
+                        name: summary,
+                        method: m.to_uppercase(),
+                        url: format!("{{{{baseUrl}}}}{path_str}"),
+                        protocol: RequestProtocol::Http,
+                        headers: vec![],
+                        body: None,
+                        start_line: 0,
+                        asserts: vec![],
+                        extracts: vec![],
+                        inherit_auth: false,
+                    });
+                }
+            }
+        }
+        return Ok(ParsedHttpFile {
+            file_vars: vars,
+            collection_auth: vec![],
+            requests,
+        });
+    }
+
+    if doc.get("item").and_then(|v| v.as_array()).is_some() {
+        let mut file_vars = HashMap::new();
+        if let Some(vars) = doc.get("variable").and_then(|v| v.as_array()) {
+            for v in vars {
+                if v.get("disabled").and_then(|d| d.as_bool()) == Some(true) {
+                    continue;
+                }
+                if let Some(k) = v.get("key").and_then(|x| x.as_str()) {
+                    let val = v.get("value").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                    file_vars.insert(k.to_string(), val);
+                }
+            }
+        }
+        let mut requests = Vec::new();
+        collect_postman_items(&doc, &mut requests);
+        return Ok(ParsedHttpFile {
+            file_vars,
+            collection_auth: vec![],
+            requests,
+        });
+    }
+
+    if doc.get("_type").and_then(|v| v.as_str()) == Some("export")
+        && doc.get("resources").and_then(|v| v.as_array()).is_some()
+    {
+        let mut requests = Vec::new();
+        if let Some(resources) = doc.get("resources").and_then(|v| v.as_array()) {
+            for res in resources {
+                if res.get("_type").and_then(|v| v.as_str()) == Some("request") {
+                    let mut headers = Vec::new();
+                    if let Some(hdrs) = res.get("headers").and_then(|v| v.as_array()) {
+                        for h in hdrs {
+                            if h.get("disabled").and_then(|d| d.as_bool()) == Some(true) { continue; }
+                            if let (Some(k), Some(v)) = (h.get("name").and_then(|x| x.as_str()), h.get("value").and_then(|x| x.as_str())) {
+                                headers.push((k.to_string(), v.to_string()));
+                            }
+                        }
+                    }
+                    requests.push(ParsedRequest {
+                        index: requests.len(),
+                        name: res.get("name").and_then(|v| v.as_str()).unwrap_or("Request").to_string(),
+                        method: res.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase(),
+                        url: res.get("url").and_then(|v| v.as_str()).unwrap_or("https://example.com").to_string(),
+                        protocol: RequestProtocol::Http,
+                        headers,
+                        body: res.pointer("/body/text").and_then(|t| t.as_str()).map(|s| s.to_string()),
+                        start_line: 0,
+                        asserts: vec![],
+                        extracts: vec![],
+                        inherit_auth: false,
+                    });
+                }
+            }
+        }
+        return Ok(ParsedHttpFile {
+            file_vars: HashMap::new(),
+            collection_auth: vec![],
+            requests,
+        });
+    }
+
+    // Generic JSON/YAML (including BidHero's own JSON/YAML round-trip format)
+    if let Ok(direct) = serde_json::from_value::<ParsedHttpFile>(doc.clone()) {
+        if !direct.requests.is_empty() || doc.get("requests").is_some() {
+            return Ok(direct);
+        }
+    }
+
+    let items: Vec<&Value> = if let Some(arr) = doc.as_array() {
+        arr.iter().collect()
+    } else if let Some(arr) = doc.get("requests").and_then(|v| v.as_array()) {
+        arr.iter().collect()
+    } else if doc.get("url").is_some() {
+        vec![&doc]
+    } else {
+        return Err("Unsupported JSON/YAML collection format".to_string());
+    };
+
+    let mut requests = Vec::new();
+    for (idx, item) in items.into_iter().enumerate() {
+        let Some(url) = item.get("url").and_then(|v| v.as_str()) else { continue };
+        let method = item.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
+        let name = item.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("{method} {url}"));
+        let mut headers = Vec::new();
+        if let Some(obj) = item.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in obj {
+                if let Some(vs) = v.as_str() { headers.push((k.clone(), vs.to_string())); }
+            }
+        }
+        let body = item.get("body").and_then(|b| match b {
+            Value::String(s) => Some(s.clone()),
+            other if !other.is_null() => serde_json::to_string_pretty(other).ok(),
+            _ => None,
+        });
+        requests.push(ParsedRequest {
+            index: idx,
+            name,
+            method,
+            url: url.to_string(),
+            protocol: RequestProtocol::Http,
+            headers,
+            body,
+            start_line: 0,
+            asserts: vec![],
+            extracts: vec![],
+            inherit_auth: false,
+        });
+    }
+
+    Ok(ParsedHttpFile {
+        file_vars: HashMap::new(),
+        collection_auth: vec![],
+        requests,
+    })
+}
+
+/// Parse collection content based on file extension (`.http`/`.http.tmp` vs `.json` vs `.yaml`/`.yml`).
+pub fn parse_collection_for_path(file_path: Option<&str>, content: &str) -> ParsedHttpFile {
+    let lower = file_path.unwrap_or("").to_lowercase();
+    if lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        parse_json_or_yaml_to_parsed_file(content).unwrap_or_else(|_| ParsedHttpFile {
+            file_vars: HashMap::new(),
+            collection_auth: vec![],
+            requests: vec![],
+        })
+    } else {
+        crate::http_file::parse_http_file(content)
+    }
+}
+
+/// Serialize a `ParsedHttpFile` into `.http`, `.json`, or `.yaml`/`.yml` depending on `file_path`.
+pub fn serialize_collection_for_path(file_path: Option<&str>, parsed: &ParsedHttpFile) -> String {
+    let lower = file_path.unwrap_or("").to_lowercase();
+    if lower.ends_with(".json") {
+        serde_json::to_string_pretty(parsed).unwrap_or_else(|_| serialize_http_file(parsed))
+    } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        serde_yaml::to_string(parsed).unwrap_or_else(|_| serialize_http_file(parsed))
+    } else {
+        serialize_http_file(parsed)
+    }
+}
+
 /// Import an external API file (JSON or YAML):
 /// auto-detects OpenAPI/Swagger, Postman Collection v2.x, Postman Environment,
 /// Insomnia Export (JSON/YAML), or a generic request object/array.

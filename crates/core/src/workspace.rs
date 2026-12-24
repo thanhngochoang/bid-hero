@@ -1,4 +1,5 @@
 use crate::{
+    external_import::parse_collection_for_path,
     git::get_request_author_meta,
     http_file::{parse_http_file, serialize_http_file},
 };
@@ -35,12 +36,24 @@ pub struct WorkspaceEntry {
     pub is_draft: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceFormat {
+    #[default]
+    Http,
+    Json,
+    Yaml,
+    Auto,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedWorkspace {
     pub name: String,
     pub path: String,
     #[serde(default)]
     pub local_only: bool,
+    #[serde(default)]
+    pub format: WorkspaceFormat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +133,7 @@ pub fn register_workspace(workspace_root: &Path) -> io::Result<Vec<SavedWorkspac
             name,
             path: abs_str,
             local_only: false,
+            format: WorkspaceFormat::Http,
         });
         save_workspaces_list(&list)?;
     }
@@ -148,6 +162,27 @@ pub fn is_workspace_local_only(workspace_root: &Path) -> bool {
         .find(|w| w.path == abs_str || Path::new(&w.path) == workspace_root)
         .map(|w| w.local_only)
         .unwrap_or(false)
+}
+
+pub fn set_workspace_format(path: &str, format: WorkspaceFormat) -> io::Result<Vec<SavedWorkspace>> {
+    let mut list = load_saved_workspaces();
+    for w in &mut list {
+        if w.path == path {
+            w.format = format;
+        }
+    }
+    save_workspaces_list(&list)?;
+    Ok(list)
+}
+
+pub fn get_workspace_format(workspace_root: &Path) -> WorkspaceFormat {
+    let abs = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let abs_str = abs.to_string_lossy().to_string();
+    load_saved_workspaces()
+        .into_iter()
+        .find(|w| w.path == abs_str || Path::new(&w.path) == workspace_root)
+        .map(|w| w.format)
+        .unwrap_or(WorkspaceFormat::Http)
 }
 
 /// Write `*.http`, `*.http.tmp`, `http-client.env.json`, `http-client.private.env.json`
@@ -214,17 +249,56 @@ pub fn ensure_draft_gitignored(workspace_root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// List `.http` and `.http.tmp` files recursively under `workspace_root` (ignoring `.git`, `node_modules`, `target`).
+/// List collection files (`.http`, `.json`, `.yaml`/`.yml` depending on workspace format)
+/// and `.http.tmp` drafts recursively under `workspace_root`.
 pub fn list_workspace_files(workspace_root: &Path) -> io::Result<Vec<WorkspaceEntry>> {
+    list_workspace_files_for_format(workspace_root, get_workspace_format(workspace_root))
+}
+
+pub fn list_workspace_files_for_format(
+    workspace_root: &Path,
+    format: WorkspaceFormat,
+) -> io::Result<Vec<WorkspaceEntry>> {
     let mut entries = Vec::new();
-    collect_files(workspace_root, workspace_root, &mut entries)?;
+    collect_files(workspace_root, workspace_root, format, &mut entries)?;
     entries.sort_by(|a, b| a.is_draft.cmp(&b.is_draft).then(a.path.cmp(&b.path)));
     Ok(entries)
+}
+
+fn is_ignored_json(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "http-client.env.json"
+            | "http-client.private.env.json"
+            | "package.json"
+            | "package-lock.json"
+            | "tsconfig.json"
+            | "jsconfig.json"
+    )
+}
+
+fn matches_workspace_format(name_str: &str, format: WorkspaceFormat) -> bool {
+    if name_str.ends_with(".http.tmp") {
+        return true;
+    }
+    let lower = name_str.to_lowercase();
+    match format {
+        WorkspaceFormat::Http => lower.ends_with(".http"),
+        WorkspaceFormat::Json => lower.ends_with(".json") && !is_ignored_json(&lower),
+        WorkspaceFormat::Yaml => lower.ends_with(".yaml") || lower.ends_with(".yml"),
+        WorkspaceFormat::Auto => {
+            lower.ends_with(".http")
+                || (lower.ends_with(".json") && !is_ignored_json(&lower))
+                || lower.ends_with(".yaml")
+                || lower.ends_with(".yml")
+        }
+    }
 }
 
 fn collect_files(
     root: &Path,
     dir: &Path,
+    format: WorkspaceFormat,
     out: &mut Vec<WorkspaceEntry>,
 ) -> io::Result<()> {
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -242,8 +316,8 @@ fn collect_files(
             if name_str == ".git" || name_str == "node_modules" || name_str == "target" || name_str.starts_with('.') {
                 continue;
             }
-            let _ = collect_files(root, &path, out);
-        } else if ft.is_file() && (name_str.ends_with(".http.tmp") || name_str.ends_with(".http")) {
+            let _ = collect_files(root, &path, format, out);
+        } else if ft.is_file() && matches_workspace_format(&name_str, format) {
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -311,7 +385,7 @@ pub fn get_workspace_tree(
         entries.retain(|e| !e.is_draft);
         if draft_dir.exists() {
             let mut custom_entries = Vec::new();
-            collect_files(draft_dir, draft_dir, &mut custom_entries)?;
+            collect_files(draft_dir, draft_dir, WorkspaceFormat::Http, &mut custom_entries)?;
             for mut ce in custom_entries {
                 if ce.is_draft {
                     ce.path = draft_dir.join(&ce.path).to_string_lossy().to_string();
@@ -329,7 +403,7 @@ pub fn get_workspace_tree(
             workspace_root.join(&entry.path)
         };
         let raw = fs::read_to_string(&full).unwrap_or_default();
-        let parsed = parse_http_file(&raw);
+        let parsed = parse_collection_for_path(Some(&entry.path), &raw);
 
         let name_source = Path::new(&entry.path)
             .file_name()
@@ -340,6 +414,9 @@ pub fn get_workspace_tree(
         let display_name = name_source
             .strip_suffix(".http.tmp")
             .or_else(|| name_source.strip_suffix(".http"))
+            .or_else(|| name_source.strip_suffix(".json"))
+            .or_else(|| name_source.strip_suffix(".yaml"))
+            .or_else(|| name_source.strip_suffix(".yml"))
             .unwrap_or(&name_source)
             .to_string();
 
@@ -492,6 +569,42 @@ mod tests {
         assert!(exclude.lines().any(|l| l == "*.http"));
         assert!(exclude.lines().any(|l| l == "*.http.tmp"));
         assert!(exclude.lines().any(|l| l == "http-client.env.json"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_format_reads_json_and_yaml_collections() {
+        let dir = std::env::temp_dir().join("bid_hero_ws_format_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"ignored","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("users.json"),
+            r#"{"requests":[{"name":"List Users","method":"GET","url":"https://example.com/users"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("orders.yaml"),
+            "openapi: 3.0.0\npaths:\n  /orders:\n    get:\n      summary: List Orders\n",
+        )
+        .unwrap();
+
+        let json_only = list_workspace_files_for_format(&dir, WorkspaceFormat::Json).unwrap();
+        assert_eq!(json_only.len(), 1);
+        assert_eq!(json_only[0].path, "users.json");
+
+        let yaml_only = list_workspace_files_for_format(&dir, WorkspaceFormat::Yaml).unwrap();
+        assert_eq!(yaml_only.len(), 1);
+        assert_eq!(yaml_only[0].path, "orders.yaml");
+
+        let auto = list_workspace_files_for_format(&dir, WorkspaceFormat::Auto).unwrap();
+        assert_eq!(auto.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

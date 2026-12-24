@@ -121,6 +121,15 @@ defineLightElement(
         </div>
       </div>
       <div class="field-group">
+        <label>Workspace Collection Format</label>
+        <select id="workspaceFormatSelect" class="select">
+          <option value="http">.http (Default)</option>
+          <option value="json">.json (Postman / JSON)</option>
+          <option value="yaml">.yaml / .yml (OpenAPI / Insomnia / YAML)</option>
+          <option value="auto">Auto (.http + .json + .yaml)</option>
+        </select>
+      </div>
+      <div class="field-group">
         <label class="checkbox-row">
           <input id="localOnlyCheckbox" type="checkbox" />
           <span>Local-only Workspace (exclude <code>.http</code> & env via <code>.git/info/exclude</code>, no Git tracking)</span>
