@@ -71,6 +71,8 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
                         asserts: vec![],
                         extracts: vec![],
                         inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
                     });
                 }
             }
@@ -132,6 +134,8 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
                         asserts: vec![],
                         extracts: vec![],
                         inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
                     });
                 }
             }
@@ -188,6 +192,8 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
             asserts: vec![],
             extracts: vec![],
             inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
         });
     }
 
@@ -372,6 +378,8 @@ pub fn parse_bru_to_parsed_file(raw: &str) -> ParsedHttpFile {
             asserts: vec![],
             extracts: vec![],
             inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
         }],
     }
 }
@@ -618,6 +626,8 @@ fn parse_postman_request(item: &Value, idx: usize) -> Option<ParsedRequest> {
         asserts: vec![],
         extracts: vec![],
         inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
     })
 }
 
@@ -748,6 +758,8 @@ fn import_insomnia_export(workspace_root: &Path, doc: &Value) -> Result<Vec<Stri
                     asserts: vec![],
                     extracts: vec![],
                     inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
                 });
             }
             _ => {}
@@ -813,6 +825,8 @@ fn import_generic_requests(workspace_root: &Path, doc: &Value) -> Result<Vec<Str
             asserts: vec![],
             extracts: vec![],
             inherit_auth: false,
+                        response_handler: None,
+                        comments: vec![],
         });
     }
 

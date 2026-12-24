@@ -123,6 +123,10 @@ defineLightElement(
           <button id="addExtractBtn" class="btn btn-ghost btn-xs" type="button">+ Add Extract</button>
         </div>
         <div id="extractsTable" class="kv-table"></div>
+        <div class="kv-header" style="margin-top:8px">
+          <span>Response Handler (JetBrains <code>&gt; {% %}</code> script: client.test, client.assert, client.global.set)</span>
+        </div>
+        <textarea id="responseHandlerEditor" class="code-editor body-editor" spellcheck="false" placeholder='client.test("ok", function () { client.assert(response.status === 200, "status " + response.status); });&#10;client.global.set("token", response.body.token);'></textarea>
       </div>
 
       <div id="panel-vars" class="bpanel hidden">

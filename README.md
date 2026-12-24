@@ -32,7 +32,7 @@
   - **Auth**: `No Auth`, `Bearer Token`, `Basic Auth`, `API Key`, `OAuth 2.0`, `Digest Auth`, and `AWS SigV4`.
   - **Headers**: Key-value header editor with variable support.
   - **Body**: `none`, `JSON`, `form-data` (multipart with file uploads), `x-www-form-urlencoded`, `GraphQL`, and `raw`.
-  - **Tests**: Pre-request / post-response test scripts and assertions with pass/fail badges in the response panel.
+  - **Tests**: `# @assert` / `# @extract` rules and JetBrains-style `> {% ... %}` response handlers (`client.test`, `client.assert`, `client.global.set`), with pass/fail badges in the response panel.
   - **Variables**: File-level `@var = value` definitions.
 - **Variable Autocomplete & Live Preview**: Type `{{` in URL, Params, Auth, Headers, or Body fields to autocomplete Environment and Collection variables with live value previews. Hover the URL bar or open the **Request** tab in the right panel to inspect the resolved request.
 
@@ -112,6 +112,7 @@ your-api-project/
 ```text
 bid-hero/
 ├── crates/core/        # Rust core engine (.http parser/writer, curl, OpenAPI, auth, runner, mock server, git, .bid bundle)
+├── crates/mcp/         # Model Context Protocol (MCP) stdio server for AI agents (bid-hero-mcp)
 ├── src-tauri/          # Tauri v2 desktop shell, native dialogs (rfd), IPC commands
 ├── src/                # TypeScript + Vite frontend & CSS theme system
 └── .github/workflows/  # Cross-platform CI release workflow
@@ -150,6 +151,35 @@ npm run build
 # Build native desktop installer
 npm run tauri build
 ```
+
+---
+
+## MCP Server for AI Agents
+
+BidHero includes **`bid-hero-mcp`** (`crates/mcp`), a lightweight **stdio MCP server** so AI coding agents (Claude Code, Cursor, Antigravity, Codex, etc.) can inspect `.http` collections, run API requests/collections against local environments without exposing `http-client.private.env.json` secrets, and create `.http.tmp` drafts.
+
+### Build & Configure
+
+```bash
+cargo build --release -p bid-hero-mcp
+```
+
+Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "bid-hero": {
+      "command": "/path/to/bid-hero/target/release/bid-hero-mcp",
+      "args": ["--workspace", "/path/to/your-api-project"]
+    }
+  }
+}
+```
+
+> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`).
+
+**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`.
 
 ---
 

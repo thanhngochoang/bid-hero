@@ -179,6 +179,7 @@ mod tests {
             is_json: true,
             assertions: vec![],
             extracted_vars: HashMap::new(),
+            logs: Vec::new(),
         };
 
         let rules = vec![

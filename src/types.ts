@@ -59,6 +59,8 @@ export interface ParsedRequest {
   asserts?: string[];
   extracts?: [string, string][];
   inherit_auth?: boolean;
+  response_handler?: string | null;
+  comments?: string[];
 }
 
 export interface ParsedHttpFile {
@@ -76,6 +78,7 @@ export interface ExecutionResult {
   body: string;
   assertions?: AssertionOutcome[];
   extracted_vars?: Record<string, string>;
+  logs?: string[];
 }
 
 export interface CollectionRunReport {
@@ -95,6 +98,7 @@ export interface CollectionRunReport {
     error?: string | null;
     assertions: AssertionOutcome[];
     extracted_vars: Record<string, string>;
+    logs?: string[];
   }[];
 }
 

@@ -14,17 +14,42 @@ pub struct LoadedEnvironments {
 /// Load `http-client.env.json` and `http-client.private.env.json` from `workspace_root`.
 /// Private env values override shared env values for the same environment name.
 pub fn load_environments(workspace_root: &Path) -> LoadedEnvironments {
+    load_environments_from_dirs(&[workspace_root])
+}
+
+/// Environments for one `.http` file, the way JetBrains resolves them: the env files in the
+/// workspace root, then those in each folder down to the file's own folder. A nearer file
+/// overrides a farther one, and a private file overrides the shared one beside it.
+/// A file outside `workspace_root` only sees the root env files.
+pub fn load_environments_for_file(workspace_root: &Path, http_file: &Path) -> LoadedEnvironments {
+    let mut dirs: Vec<&Path> = vec![workspace_root];
+    if http_file.starts_with(workspace_root) {
+        let mut nested: Vec<&Path> = http_file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != workspace_root)
+            .collect();
+        nested.reverse();
+        dirs.extend(nested);
+    }
+    load_environments_from_dirs(&dirs)
+}
+
+fn load_environments_from_dirs(dirs: &[&Path]) -> LoadedEnvironments {
     let mut merged: EnvFileMap = HashMap::new();
 
-    for file_name in ["http-client.env.json", "http-client.private.env.json"] {
-        let path = workspace_root.join(file_name);
-        if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(parsed) = serde_json::from_str::<EnvFileMap>(&raw) {
-                for (env_name, vars) in parsed {
-                    let entry = merged.entry(env_name).or_default();
-                    for (k, v) in vars {
-                        entry.insert(k, v);
-                    }
+    for dir in dirs {
+        for file_name in ["http-client.env.json", "http-client.private.env.json"] {
+            let Ok(raw) = fs::read_to_string(dir.join(file_name)) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<EnvFileMap>(&raw) else {
+                continue;
+            };
+            for (env_name, vars) in parsed {
+                let entry = merged.entry(env_name).or_default();
+                for (k, v) in vars {
+                    entry.insert(k, v);
                 }
             }
         }

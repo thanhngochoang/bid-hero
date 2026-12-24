@@ -19,6 +19,7 @@ import {
   $,
   avatarHtml,
   buildUrlWithQuery,
+  escapeHtml,
   getVariantBaseName,
   interpolateText,
   normalizeEnvMap,
@@ -137,6 +138,8 @@ const saveDropdown = new Dropdown(
   $<HTMLDivElement>("saveSplitMenu")
 );
 let activeEnvName = "";
+/** Values set by `client.global.set(...)` / `# @extract` in this session, like JetBrains globals. */
+let sessionGlobals: Record<string, string> = {};
 const collectionsTree = $<HTMLDivElement>("collectionsTree");
 const draftsTree = $<HTMLDivElement>("draftsTree");
 const sidebarFilter = $<HTMLInputElement>("sidebarFilter");
@@ -192,6 +195,9 @@ function resolveVarsMap(): Record<string, string> {
     }
   }
   for (const [k, v] of Object.entries(currentDoc.file_vars || {})) {
+    out[k] = v;
+  }
+  for (const [k, v] of Object.entries(sessionGlobals)) {
     out[k] = v;
   }
   return out;
@@ -1081,19 +1087,30 @@ function renderVisualBuilder() {
   // Tests & Extract
   const asserts = (req.asserts ?? []) as string[];
   const extracts = (req.extracts ?? []) as [string, string][];
-  const totalRules = asserts.length + extracts.length;
+  const hasHandler = () => (req.response_handler ?? "").trim() !== "";
+  const countTests = () =>
+    (req.asserts?.length ?? 0) + (req.extracts?.length ?? 0) + (hasHandler() ? 1 : 0);
+  const totalRules = countTests();
   $("testsCount").textContent = totalRules ? `(${totalRules})` : "";
+
+  const handlerEditor = $<HTMLTextAreaElement>("responseHandlerEditor");
+  handlerEditor.value = req.response_handler ?? "";
+  handlerEditor.oninput = () => {
+    req.response_handler = handlerEditor.value.trim() === "" ? null : handlerEditor.value;
+    const cnt = countTests();
+    $("testsCount").textContent = cnt ? `(${cnt})` : "";
+  };
 
   const assertRows = asserts.map((r, i) => [`#${i + 1}`, r] as [string, string]);
   renderKVTable("assertsTable", assertRows, "#", "status == 200", (next) => {
     req.asserts = next.map(([, rule]) => rule).filter((r) => r.trim() !== "");
-    const cnt = (req.asserts?.length ?? 0) + (req.extracts?.length ?? 0);
+    const cnt = countTests();
     $("testsCount").textContent = cnt ? `(${cnt})` : "";
   });
 
   renderKVTable("extractsTable", extracts, "varName", "json.token", (next) => {
     req.extracts = next.filter(([k]) => k.trim() !== "");
-    const cnt = (req.asserts?.length ?? 0) + (req.extracts?.length ?? 0);
+    const cnt = countTests();
     $("testsCount").textContent = cnt ? `(${cnt})` : "";
   });
 
@@ -1481,6 +1498,7 @@ async function addRequestToCollection(node: CollectionNode) {
 }
 
 async function selectRequest(node: CollectionNode, reqIndex: number) {
+  const fileChanged = activeNode?.file_path !== node.file_path;
   activeNode = node;
   activeRequestIndex = reqIndex;
 
@@ -1492,6 +1510,7 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
       content,
       filePath: node.file_path,
     });
+    if (fileChanged) await refreshEnvironments();
   } else {
     currentDoc = previewDocs[node.file_path];
   }
@@ -1567,6 +1586,7 @@ function renderWorkspaceDropdown() {
       active: ws.path === activeWorkspace,
       onSelect: async () => {
         activeWorkspace = ws.path;
+        sessionGlobals = {};
         activeNode = null;
         renderWorkspaceDropdown();
         await loadWorkspaceContents();
@@ -1582,6 +1602,7 @@ async function openAddWorkspace() {
     if (!picked) return;
     await invoke("add_workspace", { path: picked });
     activeWorkspace = picked;
+    sessionGlobals = {};
     await refreshWorkspaces();
   } catch (err) {
     showToast(`Workspace error: ${String(err)}`);
@@ -1695,18 +1716,28 @@ async function loadWorkspaceContents() {
   treeNodes = await invoke<CollectionNode[]>("get_workspace_tree", {
     path: activeWorkspace,
   });
-  const envs = await invoke<{ names: string[]; merged: Record<string, Record<string, unknown>> }>(
-    "get_environments",
-    {
-      workspacePath: activeWorkspace,
-    }
-  );
-  loadedEnvs = envs.merged || {};
-  renderEnvDropdown(envs.names, activeEnvName || envs.names[0] || "");
+  await refreshEnvironments();
   renderSidebarTree();
   if (!activeNode && treeNodes.length > 0 && treeNodes[0].requests.length > 0) {
     await selectRequest(treeNodes[0], 0);
   }
+}
+
+/**
+ * Load the environments the active file sees: the workspace root's env files plus any
+ * `http-client.env.json` in the folders between the root and that file (JetBrains layout).
+ */
+async function refreshEnvironments() {
+  if (!isTauri() || !activeWorkspace) return;
+  const envs = await invoke<{ names: string[]; merged: Record<string, Record<string, unknown>> }>(
+    "get_environments",
+    {
+      workspacePath: activeWorkspace,
+      filePath: activeNode ? resolveFilePath(activeNode.file_path) : null,
+    }
+  );
+  loadedEnvs = envs.merged || {};
+  renderEnvDropdown(envs.names, activeEnvName || envs.names[0] || "");
 }
 
 let pendingMoveSource: { node: CollectionNode; reqIndex: number } | null = null;
@@ -1902,11 +1933,13 @@ async function sendActiveRequest() {
     });
     const res = await invoke<ExecutionResult>("execute_http_request", {
       workspacePath: activeWorkspace,
+      filePath: activeNode ? resolveFilePath(activeNode.file_path) : null,
       activeEnv: activeEnvName || null,
       content,
       requestIndex: activeRequestIndex,
-      filePath: activeNode?.file_path ?? null,
+      globals: sessionGlobals,
     });
+    Object.assign(sessionGlobals, res.extracted_vars ?? {});
     respStatus.textContent = `${res.status} ${res.status_text}`;
     respStatus.classList.add(res.status >= 200 && res.status < 400 ? "status-ok" : "status-err");
     respTime.textContent = `${res.elapsed_ms} ms`;
@@ -1924,7 +1957,7 @@ async function sendActiveRequest() {
       ? assertions
           .map(
             (a) =>
-              `<div class="assert-row"><span class="${a.passed ? "assert-pass" : "assert-fail"}">${a.passed ? "PASS" : "FAIL"} · ${a.rule}</span><span class="meta-text">${a.detail}</span></div>`
+              `<div class="assert-row"><span class="${a.passed ? "assert-pass" : "assert-fail"}">${a.passed ? "PASS" : "FAIL"} · ${escapeHtml(a.rule)}</span><span class="meta-text">${escapeHtml(a.detail)}</span></div>`
           )
           .join("")
       : `<div class="empty-hint">No assertions configured for this request.</div>`;
@@ -1934,11 +1967,16 @@ async function sendActiveRequest() {
         extEntries
           .map(
             ([k, v]) =>
-              `<div class="header-row"><span class="header-key">{{${k}}}</span><span>${v}</span></div>`
+              `<div class="header-row"><span class="header-key">{{${escapeHtml(k)}}}</span><span>${escapeHtml(v)}</span></div>`
           )
           .join("")
       : "";
-    $("responseTests").innerHTML = assertHtml + extHtml;
+    const logs = res.logs ?? [];
+    const logHtml = logs.length
+      ? `<div class="kv-header" style="margin-top:10px"><span>Handler Log</span></div>` +
+        logs.map((l) => `<div class="header-row"><span>${escapeHtml(l)}</span></div>`).join("")
+      : "";
+    $("responseTests").innerHTML = assertHtml + extHtml + logHtml;
   } catch (err) {
     respStatus.textContent = "Error";
     respStatus.classList.add("status-err");

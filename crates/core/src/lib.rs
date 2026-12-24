@@ -9,5 +9,6 @@ pub mod http_file;
 pub mod mock_server;
 pub mod openapi;
 pub mod runner;
+pub mod script;
 pub mod tests_engine;
 pub mod workspace;

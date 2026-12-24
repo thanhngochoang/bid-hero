@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/mcp",
     "src-tauri",
 ]
 
@@ -24,3 +25,4 @@ hmac = "0.12"
 md-5 = "0.10"
 hex = "0.4"
 chrono = "0.4"
+boa_engine = { version = "0.22", default-features = false }
