@@ -136,6 +136,12 @@ defineLightElement(
           <span>Local-only Workspace (exclude <code>.http</code> & env via <code>.git/info/exclude</code>, no Git tracking)</span>
         </label>
       </div>
+      <div id="allowRecordingGroup" class="field-group hidden">
+        <label class="checkbox-row">
+          <input id="allowRecordingCheckbox" type="checkbox" />
+          <span>Allow recording (AI agents using <code>bid-hero-mcp</code> can control and record this window against the mock server)</span>
+        </label>
+      </div>
       <div class="modal-actions">
         <button id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
       </div>

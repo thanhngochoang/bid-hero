@@ -111,7 +111,20 @@ export interface MockStatusDto {
 export interface AppSettings {
   theme: string;
   drafts_dir: string | null;
+  allow_recording?: boolean;
 }
+
+/** One action of a recording script. Mirrors `Step` in crates/core/src/recording.rs. */
+export type RecorderStep =
+  | { action: "begin" }
+  | { action: "end" }
+  | { action: "open_request"; file: string; index: number }
+  | { action: "set_url"; url: string }
+  | { action: "set_body"; body: string }
+  | { action: "select_tab"; tab: string }
+  | { action: "send" }
+  | { action: "run_collection"; file: string }
+  | { action: "set_theme"; theme: string };
 
 export interface FormFieldRow {
   key: string;

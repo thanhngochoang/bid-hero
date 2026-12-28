@@ -92,6 +92,33 @@ pub fn collect_mock_routes(workspace_root: &Path) -> Vec<(MockRouteInfo, String)
     routes
 }
 
+/// An exact route, else one whose `{{variable}}` segments line up with the requested path.
+fn find_route<'a>(
+    routes: &'a HashMap<(String, String), String>,
+    method: &str,
+    path: &str,
+) -> Option<&'a String> {
+    if let Some(body) = routes.get(&(method.to_string(), path.to_string())) {
+        return Some(body);
+    }
+    let mut matches: Vec<_> = routes
+        .iter()
+        .filter(|((m, template), _)| m == method && matches_template(template, path))
+        .collect();
+    // HashMap order is random; keep the answer stable when several templates match.
+    matches.sort_by(|a, b| a.0.cmp(b.0));
+    matches.first().map(|(_, body)| *body)
+}
+
+fn matches_template(template: &str, path: &str) -> bool {
+    template.contains("{{")
+        && template.split('/').count() == path.split('/').count()
+        && template
+            .split('/')
+            .zip(path.split('/'))
+            .all(|(t, p)| t == p || (t.contains("{{") && !p.is_empty()))
+}
+
 pub async fn start_mock_server(
     workspace_root: &Path,
     port: u16,
@@ -129,7 +156,7 @@ pub async fn start_mock_server(
                         let raw_path = parts.next().unwrap_or("/");
                         let path = raw_path.split('?').next().unwrap_or("/").to_string();
 
-                        let (status_line, body) = match map.get(&(method.clone(), path.clone())) {
+                        let (status_line, body) = match find_route(&map, &method, &path) {
                             Some(b) => ("HTTP/1.1 200 OK", b.clone()),
                             None => (
                                 "HTTP/1.1 404 Not Found",

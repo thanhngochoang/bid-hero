@@ -8,6 +8,7 @@ pub mod git;
 pub mod http_file;
 pub mod mock_server;
 pub mod openapi;
+pub mod recording;
 pub mod runner;
 pub mod script;
 pub mod tests_engine;

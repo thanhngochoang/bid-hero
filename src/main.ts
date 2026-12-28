@@ -1,5 +1,6 @@
 import "./components/layout";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   AssertionOutcome,
@@ -13,6 +14,7 @@ import type {
   MockStatusDto,
   ParsedHttpFile,
   ParsedRequest,
+  RecorderStep,
   SavedWorkspace,
 } from "./types";
 import {
@@ -2819,6 +2821,9 @@ function resolveFilePath(filePath: string): string {
   return `${activeWorkspace}/${filePath}`;
 }
 
+/** The recorder uses WebKit's own snapshots, which only the macOS app has. */
+const canRecord = () => isTauri() && navigator.userAgent.includes("Macintosh");
+
 // Settings modal
 async function openSettingsModal() {
   if (isTauri()) {
@@ -2827,6 +2832,8 @@ async function openSettingsModal() {
   $<HTMLSelectElement>("themeSelect").value = appSettings.theme || "dark";
   $<HTMLInputElement>("draftsDirInput").value = appSettings.drafts_dir || "";
   $<HTMLInputElement>("localOnlyCheckbox").checked = isActiveWorkspaceLocalOnly();
+  $<HTMLInputElement>("allowRecordingCheckbox").checked = appSettings.allow_recording ?? false;
+  $("allowRecordingGroup").classList.toggle("hidden", !canRecord());
   const activeWsObj = workspaces.find((w) => w.path === activeWorkspace);
   $<HTMLSelectElement>("workspaceFormatSelect").value = activeWsObj?.format || "http";
   $("settingsModal").classList.remove("hidden");
@@ -2852,6 +2859,7 @@ $("saveSettingsBtn").onclick = async () => {
   appSettings = {
     theme,
     drafts_dir: rawDir || null,
+    allow_recording: $<HTMLInputElement>("allowRecordingCheckbox").checked,
   };
   applyTheme(theme);
   if (rawDir) localStorage.setItem("bidhero_drafts_dir", rawDir);
@@ -3091,6 +3099,139 @@ attachDragOrClick(
     localStorage.setItem("bidhero_split_ratio", ratio.toFixed(3));
   }
 );
+
+// Recording: the app plays a script here while the Rust side captures the window.
+// Timed waits live on the Rust side, since WebKit slows page timers in a covered window.
+let endRecording: (() => void) | null = null;
+
+const RECORDER_TABS: Record<string, () => void> = {
+  response_body: () => setRightTab("body"),
+  response_headers: () => setRightTab("headers"),
+  response_tests: () => setRightTab("tests"),
+  request_preview: () => setRightTab("request"),
+};
+
+/** Drop the user's own input during a recording; the script's synthetic events still pass. */
+const BLOCKED_WHILE_RECORDING = ["keydown", "beforeinput", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "pointerdown", "paste", "drop"];
+function blockUserInput(e: Event) {
+  if (!e.isTrusted) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+function beginRecording(): { workspace: string } {
+  if (endRecording) throw new Error("A recording is already running");
+  if (!activeWorkspace) throw new Error("Open a workspace in BidHero before recording");
+  if (document.querySelector(".modal:not(.hidden)")) {
+    throw new Error("Close the open dialog in BidHero before recording");
+  }
+  closeAllOverlays();
+
+  // Everything a script can change, so the user gets their window back as it was.
+  const doc = currentDoc;
+  const node = activeNode;
+  const index = activeRequestIndex;
+  const globals = sessionGlobals;
+  const envs = loadedEnvs;
+  const envName = activeEnvName;
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const badge = { html: reqAuthorBadge.innerHTML, cls: reqAuthorBadge.className };
+  const builderTab = document.querySelector<HTMLElement>(".btab.active");
+  const rightTab = document.querySelector<HTMLElement>("#responsePane .active");
+  const response = [respStatus, respTime, respSize, responseBody, responseHeaders, $("responseTests"), $("respTestsBadge")]
+    .map((el) => ({ el, html: el.innerHTML, cls: el.className }));
+
+  currentDoc = structuredClone(doc);
+  sessionGlobals = { ...globals };
+  (document.activeElement as HTMLElement | null)?.blur();
+  document.documentElement.classList.add("recording");
+  BLOCKED_WHILE_RECORDING.forEach((t) => window.addEventListener(t, blockUserInput, true));
+
+  endRecording = () => {
+    endRecording = null;
+    document.documentElement.classList.remove("recording");
+    BLOCKED_WHILE_RECORDING.forEach((t) => window.removeEventListener(t, blockUserInput, true));
+    closeAllOverlays();
+    currentDoc = doc;
+    activeNode = node;
+    activeRequestIndex = index;
+    sessionGlobals = globals;
+    loadedEnvs = envs;
+    renderEnvDropdown(Object.keys(envs).sort(), envName);
+    document.documentElement.setAttribute("data-theme", theme);
+    renderSaveMenu();
+    renderVisualBuilder();
+    renderSidebarTree();
+    reqAuthorBadge.innerHTML = badge.html;
+    reqAuthorBadge.className = badge.cls;
+    builderTab?.click();
+    rightTab?.click();
+    for (const { el, html, cls } of response) {
+      el.innerHTML = html;
+      el.className = cls;
+    }
+  };
+  return { workspace: activeWorkspace };
+}
+
+function findCollection(file: string): CollectionNode {
+  const node = treeNodes.find((n) => n.file_path === file);
+  if (!node) throw new Error(`No collection '${file}' in the open workspace`);
+  return node;
+}
+
+async function playRecorderStep(step: RecorderStep): Promise<unknown> {
+  if (step.action === "begin") return beginRecording();
+  if (step.action === "end") return endRecording?.();
+  if (!endRecording) throw new Error("No recording is running");
+  closeAllOverlays();
+
+  switch (step.action) {
+    case "open_request": {
+      const node = findCollection(step.file);
+      if (!node.requests[step.index]) throw new Error(`'${step.file}' has no request ${step.index}`);
+      return selectRequest(node, step.index);
+    }
+    case "set_url":
+      getActiveReq().url = step.url;
+      return renderVisualBuilder();
+    case "set_body":
+      getActiveReq().body = step.body;
+      return renderVisualBuilder();
+    case "select_tab": {
+      const show = RECORDER_TABS[step.tab];
+      if (show) return show();
+      return document.querySelector<HTMLElement>(`.btab[data-btab="${step.tab}"]`)?.click();
+    }
+    case "send":
+      await sendActiveRequest();
+      if (respStatus.textContent === "Error") throw new Error(responseBody.textContent || "Request failed");
+      return;
+    case "run_collection":
+      await runCollectionModal(findCollection(step.file));
+      if (!$("runnerStepsList").childElementCount) {
+        throw new Error($("runnerSummary").textContent?.trim() || "The collection did not run");
+      }
+      return;
+    case "set_theme":
+      // Not applyTheme(): that would also save it as the user's choice.
+      return document.documentElement.setAttribute("data-theme", step.theme);
+  }
+}
+
+if (canRecord()) {
+  listen<{ id: number; step: RecorderStep }>("recorder-step", async ({ payload }) => {
+    try {
+      const value = await playRecorderStep(payload.step);
+      await invoke("recorder_reply", { id: payload.id, value: value ?? null });
+    } catch (err) {
+      await invoke("recorder_reply", {
+        id: payload.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }).catch((err) => console.warn("Recording is unavailable:", err));
+}
 
 // Init
 applyPanelStates();

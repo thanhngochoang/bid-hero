@@ -1520,3 +1520,11 @@ kbd {
   z-index: 200;
 }
 .hidden { display: none !important; }
+
+/* WebKit pauses transitions in a covered window, which would leave half-changed colors in the clip. */
+.recording *,
+.recording *::before,
+.recording *::after {
+  transition: none !important;
+  animation: none !important;
+}

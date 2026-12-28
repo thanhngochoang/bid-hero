@@ -1,10 +1,12 @@
 use http_client_core::{
-    collection_runner, curl, env, http_file, openapi, runner, workspace,
+    collection_runner, curl, env, http_file, openapi, recording, runner, workspace,
 };
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+mod record_cli;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServerConfig {
@@ -42,6 +44,10 @@ impl ServerConfig {
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "record") {
+        std::process::exit(record_cli::run(&args[1..]).await);
+    }
     let cfg = ServerConfig::from_args_and_env();
     let stdin = BufReader::new(tokio::io::stdin());
     let mut lines = stdin.lines();
@@ -237,6 +243,38 @@ fn tool_definitions() -> Value {
                     "spec": { "type": "string", "description": "OpenAPI 3.x JSON or YAML text." }
                 }
             }
+        },
+        {
+            "name": "record_app",
+            "description": "Record the running BidHero window as an animated WebP while it plays a script. Requests go to a local mock server, never to real hosts. Needs the macOS app open with Settings > Allow recording turned on. Records the workspace that is open in the app, for at most 60 seconds.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": recording::MAX_STEPS,
+                        "description": "Actions to play in order. Fields per action: open_request {file, index}; set_url {url}; set_body {body}; select_tab {tab}; send {}; run_collection {file}; set_theme {theme}; wait {ms}. Edits are not saved.",
+                        "items": {
+                            "type": "object",
+                            "required": ["action"],
+                            "properties": {
+                                "action": { "type": "string", "enum": ["open_request", "set_url", "set_body", "select_tab", "send", "run_collection", "set_theme", "wait"] },
+                                "file": { "type": "string", "description": "Collection path relative to the workspace, as in list_collections." },
+                                "index": { "type": "integer", "description": "Zero-based request index (default 0)." },
+                                "url": { "type": "string" },
+                                "body": { "type": "string" },
+                                "tab": { "type": "string", "enum": recording::TABS },
+                                "theme": { "type": "string", "enum": recording::THEMES },
+                                "ms": { "type": "integer" }
+                            }
+                        }
+                    },
+                    "output_path": { "type": "string", "description": "Absolute path of a new .webp file (default: a timestamped file in Downloads)." },
+                    "fps": { "type": "integer", "minimum": 1, "maximum": recording::MAX_FPS, "description": "Frames per second (default 8)." }
+                }
+            }
         }
     ])
 }
@@ -419,6 +457,13 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
             serde_json::to_string_pretty(&json!({ "created_files": files }))
                 .map_err(|e| e.to_string())
         }
+        "record_app" => {
+            require_writable(cfg, name)?;
+            let request = recording::RecordRequest::from_json(&args.to_string())?;
+            let report =
+                recording::request_recording(&recording::socket_path(), &request).await?;
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+        }
         other => Err(format!("Unknown tool: {other}")),
     }
 }
@@ -456,6 +501,34 @@ mod tests {
         assert!(arr.iter().any(|t| t["name"] == "run_request"));
         assert!(arr.iter().any(|t| t["name"] == "list_collections"));
         assert!(arr.iter().any(|t| t["name"] == "import_curl"));
+    }
+
+    async fn call(name: &str, arguments: Value, cfg: &ServerConfig) -> (bool, String) {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        let result = handle_jsonrpc_line(&line.to_string(), cfg).await.unwrap()["result"].take();
+        let text = result["content"][0]["text"].as_str().unwrap().to_string();
+        (result["isError"].as_bool().unwrap(), text)
+    }
+
+    #[tokio::test]
+    async fn record_app_is_listed_and_blocked_when_read_only() {
+        let defs = tool_definitions();
+        let tool = defs.as_array().unwrap().iter().find(|t| t["name"] == "record_app").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["steps"]));
+
+        let ro = ServerConfig { default_workspace: None, read_only: true };
+        let (is_error, text) = call("record_app", json!({ "steps": [{ "action": "send" }] }), &ro).await;
+        assert!(is_error && text.contains("--read-only"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn record_app_rejects_a_bad_script_before_contacting_the_app() {
+        let cfg = ServerConfig::default();
+        let (is_error, text) = call("record_app", json!({ "steps": [{ "action": "eval_js" }] }), &cfg).await;
+        assert!(is_error && text.contains("eval_js"), "{text}");
     }
 
     #[tokio::test]
