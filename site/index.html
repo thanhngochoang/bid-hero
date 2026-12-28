@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BidHero: an API client that keeps requests in your repo</title>
+  <meta name="description" content="BidHero is a free, open-source desktop API client. Your collections are plain .http files in your Git repository. macOS, Windows and Linux.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="canonical" href="https://thanhngochoang.github.io/bid-hero/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="BidHero: an API client that keeps requests in your repo">
+  <meta property="og:description" content="Free, open-source desktop API client. Collections are plain .http files in Git.">
+  <meta property="og:url" content="https://thanhngochoang.github.io/bid-hero/">
+  <meta property="og:image" content="https://thanhngochoang.github.io/bid-hero/demo-still.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="top wrap">
+    <a class="brand" href="./" aria-label="BidHero home">
+      <svg width="24" height="27" viewBox="8 4 50 56" aria-hidden="true">
+        <path class="b" d="M13 11h22c8 0 13 4 13 10 0 4-2 7-6 9 5 2 8 6 8 11 0 7-6 12-15 12H13V11zm9 8v9h11c3 0 5-2 5-4.5S36 19 33 19H22zm0 17v9h12c4 0 6-2 6-4.5S38 36 34 36H22z"/>
+        <polygon class="bolt" points="44,4 21,33 34,33 23,60 53,26 39,26" stroke-width="2.5" stroke-linejoin="round"/>
+      </svg><span>idHero</span>
+    </a>
+    <nav aria-label="Main">
+      <a class="wide" href="#features">Features</a>
+      <a class="wide" href="#next">What's next</a>
+      <a href="https://github.com/thanhngochoang/bid-hero">GitHub</a>
+      <a href="#download">Download</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap">
+      <h1>Your API requests belong in your repo.</h1>
+      <div class="hero-side">
+        <p>BidHero is a desktop API client that reads and writes plain <code>.http</code> files. Commit them, review them, and branch them with the code they call.</p>
+        <p class="actions">
+          <a class="button" href="https://github.com/thanhngochoang/bid-hero/releases/latest">Download BidHero</a>
+          <span class="fine">Free and open source. macOS, Windows, Linux.</span>
+        </p>
+      </div>
+    </section>
+
+    <figure class="demo wrap">
+      <picture>
+        <source id="demoStill" srcset="demo-still.png" media="(prefers-reduced-motion: reduce)">
+        <img src="demo.webp" width="1200" height="768" alt="BidHero lists orders from an API, creates an order, then runs the whole collection with three requests passing.">
+      </picture>
+      <figcaption>
+        <span>The app itself, calling a small demo server.</span>
+        <button id="demoToggle" type="button" hidden>Pause</button>
+      </figcaption>
+    </figure>
+
+    <section class="file wrap" aria-labelledby="file-title">
+      <div>
+        <h2 id="file-title">The file is the collection</h2>
+        <p>There is no export step and no private database. This is part of the <em>orders</em> collection from the recording above. Edit it in BidHero or in your editor; it is the same text.</p>
+        <dl>
+          <dt>Shared settings go in Git</dt>
+          <dd>URLs and other variables live in <code>http-client.env.json</code>, one block per environment.</dd>
+          <dt>Secrets stay on your machine</dt>
+          <dd>Tokens live in <code>http-client.private.env.json</code>, which BidHero adds to <code>.gitignore</code>.</dd>
+          <dt>Half-finished requests stay out of the way</dt>
+          <dd>Drafts are saved as <code>.http.tmp</code> and ignored by Git until you file them.</dd>
+        </dl>
+      </div>
+      <figure class="code">
+        <figcaption>orders.http</figcaption>
+<pre tabindex="0"><code><b>### List orders</b>
+<i># @assert status == 200</i>
+<span class="get">GET</span> <span class="var">{{baseUrl}}</span>/orders?limit=3
+Authorization: Bearer <span class="var">{{token}}</span>
+
+<b>### Create order</b>
+<i># @assert status == 201</i>
+<span class="post">POST</span> <span class="var">{{baseUrl}}</span>/orders
+Authorization: Bearer <span class="var">{{token}}</span>
+Content-Type: application/json
+
+{
+  "customer": "Lan Nguyen",
+  "items": [
+    { "sku": "coffee-250g", "quantity": 2 }
+  ]
+}</code></pre>
+      </figure>
+    </section>
+
+    <section id="features" class="features wrap" aria-labelledby="features-title">
+      <h2 id="features-title">What you can do with it</h2>
+      <dl>
+        <div>
+          <dt>Call more than REST</dt>
+          <dd>HTTP and GraphQL, plus gRPC, WebSocket, server-sent events and MQTT, in the same window.</dd>
+        </div>
+        <div>
+          <dt>Sign in the way your API expects</dt>
+          <dd>Bearer, Basic, API key, OAuth 2.0, Digest and AWS SigV4. Set it once on the collection and let requests inherit it.</dd>
+        </div>
+        <div>
+          <dt>Check a whole collection</dt>
+          <dd>Add <code># @assert</code> lines to requests, then run the file top to bottom and see what passed.</dd>
+        </div>
+        <div>
+          <dt>Work without the backend</dt>
+          <dd>Start a mock server from your collections and keep building while the real one is down.</dd>
+        </div>
+        <div>
+          <dt>Sync with Git, without leaving</dt>
+          <dd>Pull, commit and push from the toolbar, and settle conflicts by keeping mine, theirs or both.</dd>
+        </div>
+        <div>
+          <dt>Bring what you have</dt>
+          <dd>Paste a <code>curl</code> command or import an OpenAPI spec and get requests you can send.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section id="next" class="next" aria-labelledby="next-title">
+      <div class="wrap">
+        <div>
+          <h2 id="next-title">Already on main</h2>
+          <p>These are finished but not in the 1.0.1 download. <a href="https://github.com/thanhngochoang/bid-hero#getting-started">Build from source</a> to use them now.</p>
+        </div>
+        <ul>
+          <li><strong>Move from Postman or Insomnia.</strong> Import their exports, or open Bruno <code>.bru</code> files as they are.</li>
+          <li><strong>Test with JavaScript.</strong> JetBrains-style response handlers with <code>client.test</code> and <code>client.assert</code>.</li>
+          <li><strong>Let your coding agent in.</strong> An MCP server lets Claude Code, Cursor and others read your collections and run requests, without showing them your private values.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="download" class="download wrap" aria-labelledby="download-title">
+      <h2 id="download-title">Download</h2>
+      <div class="table">
+        <table>
+          <thead><tr><th scope="col">System</th><th scope="col">Installer</th><th scope="col">Runs on</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">macOS</th><td><code>.dmg</code></td><td>Apple silicon</td></tr>
+            <tr><th scope="row">Windows</th><td><code>.exe</code> or <code>.msi</code></td><td>64-bit (x64)</td></tr>
+            <tr><th scope="row">Linux</th><td><code>.deb</code></td><td>Debian and Ubuntu, 64-bit (x64)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="actions">
+        <a class="button" href="https://github.com/thanhngochoang/bid-hero/releases/latest">Get the latest release</a>
+        <span class="fine">On an Intel Mac? <a href="https://github.com/thanhngochoang/bid-hero#getting-started">Build from source</a>.</span>
+      </p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>BidHero, Apache License 2.0</span>
+    <a href="https://github.com/thanhngochoang/bid-hero/issues">Report a problem</a>
+    <a href="https://github.com/thanhngochoang/bid-hero/blob/main/CHANGELOG.md">Changelog</a>
+  </footer>
+
+  <script>
+    // Let people stop the looping recording; it starts stopped if they prefer reduced motion.
+    const still = document.getElementById("demoStill");
+    const toggle = document.getElementById("demoToggle");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const show = (playing) => {
+      still.media = playing ? "not all" : "all";
+      toggle.textContent = playing ? "Pause" : "Play";
+    };
+    toggle.onclick = () => show(still.media === "all");
+    toggle.hidden = false;
+    show(!reduced);
+  </script>
+</body>
+</html>

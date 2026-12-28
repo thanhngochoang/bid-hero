@@ -11,6 +11,10 @@
 
 **BidHero** is a lightweight, offline-first, cross-platform **API client** built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly **alternative to Postman, Insomnia, and Bruno**, BidHero stores collections natively as standard **`.http` files** with zero cloud lock-in—supporting **REST, GraphQL, gRPC, WebSocket, SSE, and MQTT**, plus **cURL import**, **OpenAPI**, **OAuth 2.0 / Digest / AWS SigV4**, **Collection Runner**, and a built-in **Mock Server** on macOS, Windows, and Linux.
 
+**[Website](https://thanhngochoang.github.io/bid-hero/)** · **[Download](https://github.com/thanhngochoang/bid-hero/releases/latest)** · **[Changelog](CHANGELOG.md)**
+
+[![BidHero sending requests and running a collection](site/demo.webp)](https://thanhngochoang.github.io/bid-hero/)
+
 ---
 
 ## Screenshots
@@ -246,6 +250,10 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
 - **Linux (`ubuntu-22.04`)**: `.deb`
+
+### Website
+
+The [website](https://thanhngochoang.github.io/bid-hero/) is the static page in [`site/`](site/). [`pages.yml`](.github/workflows/pages.yml) publishes it to GitHub Pages when `site/` changes on `main`.
 
 ---
 
