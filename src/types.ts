@@ -112,6 +112,7 @@ export interface AppSettings {
   theme: string;
   drafts_dir: string | null;
   allow_recording?: boolean;
+  allow_live_recording?: boolean;
 }
 
 /** One action of a recording script. Mirrors `Step` in crates/core/src/recording.rs. */

@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+};
+
+use crate::workspace::is_skipped_dir;
+
+const PRIVATE_ENV_FILE: &str = "http-client.private.env.json";
 
 /// Standard JetBrains / REST Client environment map:
 /// `{ "dev": { "baseUrl": "http://localhost:3000" }, "prod": { "baseUrl": "https://api.example.com" } }`
@@ -39,7 +47,7 @@ fn load_environments_from_dirs(dirs: &[&Path]) -> LoadedEnvironments {
     let mut merged: EnvFileMap = HashMap::new();
 
     for dir in dirs {
-        for file_name in ["http-client.env.json", "http-client.private.env.json"] {
+        for file_name in ["http-client.env.json", PRIVATE_ENV_FILE] {
             let Ok(raw) = fs::read_to_string(dir.join(file_name)) else {
                 continue;
             };
@@ -58,6 +66,51 @@ fn load_environments_from_dirs(dirs: &[&Path]) -> LoadedEnvironments {
     let mut names: Vec<String> = merged.keys().cloned().collect();
     names.sort();
     LoadedEnvironments { names, merged }
+}
+
+/// Every value in the workspace's `http-client.private.env.json` files, whichever folder they
+/// are in, so a recording can mask them. Fails if one of the files cannot be read: its values
+/// could then not be masked.
+pub fn private_values(workspace_root: &Path) -> Result<Vec<String>, String> {
+    let mut values = BTreeSet::new();
+    collect_private_values(workspace_root, &mut values)?;
+    Ok(values.into_iter().collect())
+}
+
+fn collect_private_values(dir: &Path, out: &mut BTreeSet<String>) -> Result<(), String> {
+    let file = dir.join(PRIVATE_ENV_FILE);
+    if file.exists() {
+        let parsed = fs::read_to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+            .map_err(|e| format!("Cannot read the private values in {}: {e}", file.display()))?;
+        collect_leaves(&parsed, out);
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let skipped = is_skipped_dir(&name.to_string_lossy());
+        if !skipped && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_private_values(&entry.path(), out)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_leaves(value: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match value {
+        serde_json::Value::String(s) if !s.trim().is_empty() => {
+            out.insert(s.clone());
+        }
+        serde_json::Value::Number(n) => {
+            out.insert(n.to_string());
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_leaves(v, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| collect_leaves(v, out)),
+        _ => {}
+    }
 }
 
 /// Resolve variables for a selected environment + file-level `@var = value` overrides.

@@ -28,6 +28,7 @@ import {
   parseQueryFromUrl,
   serializeDocLocal,
 } from "./utils/format";
+import { createMasker, maskWhileRecording, type Masker, type PageMask } from "./utils/mask";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
 import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
@@ -2833,6 +2834,7 @@ async function openSettingsModal() {
   $<HTMLInputElement>("draftsDirInput").value = appSettings.drafts_dir || "";
   $<HTMLInputElement>("localOnlyCheckbox").checked = isActiveWorkspaceLocalOnly();
   $<HTMLInputElement>("allowRecordingCheckbox").checked = appSettings.allow_recording ?? false;
+  $<HTMLInputElement>("allowLiveRecordingCheckbox").checked = appSettings.allow_live_recording ?? false;
   $("allowRecordingGroup").classList.toggle("hidden", !canRecord());
   const activeWsObj = workspaces.find((w) => w.path === activeWorkspace);
   $<HTMLSelectElement>("workspaceFormatSelect").value = activeWsObj?.format || "http";
@@ -2860,6 +2862,7 @@ $("saveSettingsBtn").onclick = async () => {
     theme,
     drafts_dir: rawDir || null,
     allow_recording: $<HTMLInputElement>("allowRecordingCheckbox").checked,
+    allow_live_recording: $<HTMLInputElement>("allowLiveRecordingCheckbox").checked,
   };
   applyTheme(theme);
   if (rawDir) localStorage.setItem("bidhero_drafts_dir", rawDir);
@@ -3103,6 +3106,8 @@ attachDragOrClick(
 // Recording: the app plays a script here while the Rust side captures the window.
 // Timed waits live on the Rust side, since WebKit slows page timers in a covered window.
 let endRecording: (() => void) | null = null;
+let maskSecrets: Masker = (text) => text;
+let pageMask: PageMask | null = null;
 
 const RECORDER_TABS: Record<string, () => void> = {
   response_body: () => setRightTab("body"),
@@ -3119,7 +3124,11 @@ function blockUserInput(e: Event) {
   e.stopImmediatePropagation();
 }
 
-function beginRecording(): { workspace: string } {
+async function beginRecording(): Promise<{ workspace: string }> {
+  // Loaded first: if the private values cannot be read, they cannot be hidden, so do not record.
+  const privateValues = activeWorkspace
+    ? await invoke<string[]>("get_private_values", { workspacePath: activeWorkspace })
+    : [];
   if (endRecording) throw new Error("A recording is already running");
   if (!activeWorkspace) throw new Error("Open a workspace in BidHero before recording");
   if (document.querySelector(".modal:not(.hidden)")) {
@@ -3146,9 +3155,14 @@ function beginRecording(): { workspace: string } {
   (document.activeElement as HTMLElement | null)?.blur();
   document.documentElement.classList.add("recording");
   BLOCKED_WHILE_RECORDING.forEach((t) => window.addEventListener(t, blockUserInput, true));
+  maskSecrets = createMasker(privateValues);
+  pageMask = maskWhileRecording(document.body, maskSecrets);
 
   endRecording = () => {
     endRecording = null;
+    // Before anything below renders, so the real values are put back.
+    pageMask?.remove();
+    pageMask = null;
     document.documentElement.classList.remove("recording");
     BLOCKED_WHILE_RECORDING.forEach((t) => window.removeEventListener(t, blockUserInput, true));
     closeAllOverlays();
@@ -3223,11 +3237,13 @@ if (canRecord()) {
   listen<{ id: number; step: RecorderStep }>("recorder-step", async ({ payload }) => {
     try {
       const value = await playRecorderStep(payload.step);
+      pageMask?.refresh();
       await invoke("recorder_reply", { id: payload.id, value: value ?? null });
     } catch (err) {
       await invoke("recorder_reply", {
         id: payload.id,
-        error: err instanceof Error ? err.message : String(err),
+        // Goes into the report, and a failed request names its URL.
+        error: maskSecrets(err instanceof Error ? err.message : String(err)),
       });
     }
   }).catch((err) => console.warn("Recording is unavailable:", err));

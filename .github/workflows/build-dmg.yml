@@ -56,6 +56,9 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Run frontend unit tests
+        run: npm test
+
       - name: Run core unit tests
         run: cargo test -p http-client-core
 

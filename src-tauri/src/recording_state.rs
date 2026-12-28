@@ -1,6 +1,7 @@
 //! What the rest of the app needs to know about a recording in progress, and the
 //! request/reply channel between the recorder and the page.
 
+use http_client_core::runner::RecordingRoute;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -20,7 +21,7 @@ pub struct RecordingState {
     #[cfg(target_os = "macos")]
     pub listener: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     busy: Arc<AtomicBool>,
-    mock_origin: Mutex<Option<String>>,
+    route: Mutex<Option<RecordingRoute>>,
     next_id: AtomicU64,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
 }
@@ -48,16 +49,16 @@ impl RecordingState {
         self.busy.load(Ordering::SeqCst)
     }
 
-    pub fn set_mock_origin(&self, origin: Option<String>) {
-        *self.mock_origin.lock().unwrap() = origin;
+    pub fn set_route(&self, route: Option<RecordingRoute>) {
+        *self.route.lock().unwrap() = route;
     }
 
     /// Where requests must go right now. An error while a recording is starting or ending,
     /// so nothing slips through to a real server in between.
-    pub fn request_target(&self) -> Result<Option<String>, String> {
-        match self.mock_origin.lock().unwrap().clone() {
+    pub fn request_route(&self) -> Result<Option<RecordingRoute>, String> {
+        match self.route.lock().unwrap().clone() {
             None if self.is_recording() => Err("BidHero is recording. Try again in a moment.".into()),
-            origin => Ok(origin),
+            route => Ok(route),
         }
     }
 
@@ -104,10 +105,14 @@ mod tests {
     #[test]
     fn requests_are_held_back_until_the_mock_is_up() {
         let state = RecordingState::default();
-        assert_eq!(state.request_target().unwrap(), None);
+        assert_eq!(state.request_route().unwrap(), None);
         let _busy = state.try_begin().unwrap();
-        assert!(state.request_target().is_err());
-        state.set_mock_origin(Some("http://127.0.0.1:1".into()));
-        assert_eq!(state.request_target().unwrap().as_deref(), Some("http://127.0.0.1:1"));
+        assert!(state.request_route().is_err());
+        let route = RecordingRoute {
+            mock_origin: "http://127.0.0.1:1".into(),
+            live_hosts: vec!["api.example.com".into()],
+        };
+        state.set_route(Some(route.clone()));
+        assert_eq!(state.request_route().unwrap(), Some(route));
     }
 }

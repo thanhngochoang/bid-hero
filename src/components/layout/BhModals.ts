@@ -141,6 +141,10 @@ defineLightElement(
           <input id="allowRecordingCheckbox" type="checkbox" />
           <span>Allow recording (AI agents using <code>bid-hero-mcp</code> can control and record this window against the mock server)</span>
         </label>
+        <label class="checkbox-row">
+          <input id="allowLiveRecordingCheckbox" type="checkbox" />
+          <span>Allow live requests while recording (a script can send real requests to the hosts it lists; all others stay mocked)</span>
+        </label>
       </div>
       <div class="modal-actions">
         <button id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>

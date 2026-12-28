@@ -43,6 +43,9 @@ pub struct RecordRequest {
     pub output_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
+    /// Hosts whose requests are really sent. Everything else goes to the mock server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,19 +65,35 @@ pub struct RecordReport {
     /// False when a step failed; the file then holds what was recorded up to that point.
     pub completed: bool,
     pub steps: Vec<StepOutcome>,
+    /// Hosts that were allowed to answer for real. Empty when everything was mocked.
+    #[serde(default)]
+    pub live_hosts: Vec<String>,
 }
 
 impl RecordRequest {
     /// Parse and validate a script.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let req: Self =
+        let mut req: Self =
             serde_json::from_str(text).map_err(|e| format!("Invalid recording script: {e}"))?;
         req.validate()?;
+        req.live_hosts.iter_mut().for_each(|h| h.make_ascii_lowercase());
         Ok(req)
     }
 
     pub fn fps(&self) -> u32 {
         self.fps.unwrap_or(DEFAULT_FPS)
+    }
+
+    /// Refuse a script that names live hosts unless the user allows live requests.
+    pub fn require_live_allowed(&self, allowed: bool) -> Result<(), String> {
+        if allowed || self.live_hosts.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "This script sends real requests to {}. Turn on Settings > Allow live requests while \
+             recording, or remove live_hosts.",
+            self.live_hosts.join(", ")
+        ))
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -86,6 +105,12 @@ impl RecordRequest {
         }
         if !(1..=MAX_FPS).contains(&self.fps()) {
             return Err(format!("fps must be between 1 and {MAX_FPS}"));
+        }
+        if let Some(host) = self.live_hosts.iter().find(|h| !is_plain_host(h)) {
+            return Err(format!(
+                "Invalid live_hosts entry '{host}': use a plain host name such as \
+                 api.example.com, without a scheme, port, path or wildcard"
+            ));
         }
         let mut waited = 0u64;
         for step in &self.steps {
@@ -108,6 +133,17 @@ impl RecordRequest {
         }
         Ok(())
     }
+}
+
+/// ASCII host names and IPv4 addresses, matched exactly. International names must be given in
+/// their `xn--` form, the form requests use.
+fn is_plain_host(host: &str) -> bool {
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// Where the recording goes: `requested`, or a timestamped file in `default_dir`.

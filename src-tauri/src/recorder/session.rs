@@ -8,6 +8,8 @@ use crate::recording_state::{Busy, RecordingState};
 use http_client_core::{
     mock_server,
     recording::{resolve_output_path, RecordReport, RecordRequest, Step, StepOutcome, MAX_DURATION_MS},
+    runner::RecordingRoute,
+    workspace::load_app_settings,
 };
 use serde_json::{json, Value};
 use std::{
@@ -36,6 +38,7 @@ enum Shot {
 }
 
 pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport, String> {
+    req.require_live_allowed(load_app_settings().allow_live_recording)?;
     let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
     let output = resolve_output_path(req.output_path.as_deref(), &downloads)?;
     let state = app.state::<RecordingState>();
@@ -44,14 +47,14 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
         .get_webview_window("main")
         .ok_or("The BidHero window is not open")?;
 
-    let begun = state.ask_ui(app, json!({ "action": "begin" }), UI_TIMEOUT).await?;
+    let begun = state.ask_ui(app, json!({ "action": "begin" }), STEP_TIMEOUT).await?;
     let title = window.title().unwrap_or_else(|_| "BidHero".into());
     let _ = window.set_title(&format!("{title} (Recording)"));
 
     let result = with_mock(app, &window, &req, &begun, &output).await;
 
     // Always hand the window back, whatever happened above.
-    state.set_mock_origin(None);
+    state.set_route(None);
     let _ = window.set_title(&title);
     let restored = state.ask_ui(app, json!({ "action": "end" }), UI_TIMEOUT).await;
     let report = result?;
@@ -70,8 +73,10 @@ async fn with_mock(
         .as_str()
         .ok_or("Open a workspace in BidHero before recording")?;
     let mut mock = mock_server::start_mock_server(&PathBuf::from(workspace), 0).await?;
-    app.state::<RecordingState>()
-        .set_mock_origin(Some(format!("http://127.0.0.1:{}", mock.port)));
+    app.state::<RecordingState>().set_route(Some(RecordingRoute {
+        mock_origin: format!("http://127.0.0.1:{}", mock.port),
+        live_hosts: req.live_hosts.clone(),
+    }));
     let result = film(app, window, req, output).await;
     mock.stop();
     result
@@ -111,6 +116,7 @@ async fn film(
         frames,
         completed: steps.iter().all(|s| s.ok),
         steps,
+        live_hosts: req.live_hosts.clone(),
     })
 }
 
