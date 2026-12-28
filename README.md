@@ -185,6 +185,8 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 
 `record_app` plays a script in the open BidHero window and saves it as an animated **WebP**. The app captures its own web view, so macOS does **not** need the Screen Recording permission. While recording, requests go to a local mock server built from your collections, never to the real hosts.
 
+For AI agents, [docs/recording.md](docs/recording.md) is a step-by-step guide with the error messages explained.
+
 1. Open BidHero with a workspace and turn on **Settings > Allow recording** (off by default).
 2. Call the `record_app` MCP tool, or run the same thing from a shell without an MCP client:
 
