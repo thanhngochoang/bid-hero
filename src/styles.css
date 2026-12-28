@@ -1528,3 +1528,22 @@ kbd {
   transition: none !important;
   animation: none !important;
 }
+
+/* Shown instead of the request builder when no request is open. */
+.no-request-hint { display: none; }
+.request-pane.no-request > :not(.no-request-hint):not(.edge-toggle) { display: none; }
+.request-pane.no-request > .no-request-hint {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.ctx-row { display: flex; align-items: center; gap: 2px; }
+.ctx-row .ctx-item { flex: 1; min-width: 0; }
+.ask-card { width: min(420px, calc(100vw - 32px)); }
+.ask-message { margin: 0; line-height: 1.5; }
+.btn-danger { background: var(--red); border-color: var(--red); color: #fff; }

@@ -3,6 +3,17 @@ import { defineLightElement } from "./defineLightElement";
 defineLightElement(
   "bh-modals",
   `
+  <div id="askModal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askMessage">
+    <div class="modal-card ask-card">
+      <div class="modal-header">
+        <h3 id="askTitle"></h3>
+        <button id="askCloseBtn" class="icon-btn" type="button" title="Cancel">✕</button>
+      </div>
+      <p id="askMessage" class="ask-message"></p>
+      <div id="askActions" class="modal-actions"></div>
+    </div>
+  </div>
+
   <div id="curlModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-header">
@@ -86,7 +97,7 @@ defineLightElement(
       <div class="shortcuts-grid">
         <div class="shortcut-row"><span>Send Request</span><kbd>⌘ / Ctrl + ↵</kbd></div>
         <div class="shortcut-row"><span>Save Collection / Draft</span><kbd>⌘ / Ctrl + S</kbd></div>
-        <div class="shortcut-row"><span>New Draft</span><kbd>⌘ / Ctrl + N</kbd></div>
+        <div class="shortcut-row"><span>New Request</span><kbd>⌘ / Ctrl + N</kbd></div>
         <div class="shortcut-row"><span>Import cURL</span><kbd>⌘ / Ctrl + I</kbd></div>
         <div class="shortcut-row"><span>Focus URL Bar</span><kbd>⌘ / Ctrl + L</kbd></div>
         <div class="shortcut-row"><span>Filter Requests</span><kbd>⌘ / Ctrl + K</kbd></div>

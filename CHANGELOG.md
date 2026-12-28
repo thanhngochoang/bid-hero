@@ -8,11 +8,15 @@ All notable changes to **BidHero** are documented in this file.
 - **Record the App (macOS)**: The new `record_app` MCP tool, and `bid-hero-mcp record script.json` without an MCP client, play a script in the open BidHero window against a local mock server and save it as an animated WebP. The app captures its own web view, so the Screen Recording permission is not needed. Off by default; turn it on in **Settings > Allow recording**.
 - **Live Hosts While Recording**: A recording script can list `live_hosts` whose requests are really sent; all others still go to the mock server. Needs the new **Settings > Allow live requests while recording**, off by default. The report returns `live_hosts`.
 - **Secrets Masked While Recording**: Values from `http-client.private.env.json` show only their last 4 characters in the recorded window. The request keeps the real value.
+- **Close a Request**: ✕ next to Save closes the open request and keeps its file. Deleting the open request or its collection now closes it too, instead of leaving it on screen.
+- **Close a Workspace**: ✕ beside a workspace in the dropdown takes it off the list. The folder and its files stay on disk.
+- **Unsaved Changes**: BidHero asks before closing or switching away from a request with unsaved changes. They used to be dropped silently.
 - **JetBrains Response Handlers**: `> {% ... %}` scripts now run in an embedded JavaScript engine (Boa) with `client.test`, `client.assert`, `client.log`, `client.global.set/get`, and `response.status/body/headers/contentType`. Test results appear in the Tests panel, and values from `client.global.set` carry over to later requests in the session and in the Collection Runner. The script can be edited in the request's **Tests** tab.
 - **Per-Folder Environments**: `http-client.env.json` / `http-client.private.env.json` next to a `.http` file in a sub-folder are loaded and override the workspace-root ones, as in JetBrains.
 - **Integration Tests**: `crates/core/tests/` covers the JetBrains-compatible parser, response handlers, and an end-to-end Collection Runner run against a local stub server.
 
 ### Fixed
+- `⌘/Ctrl + N` did nothing without a workspace, and two quick presses overwrote the first new request. It now also puts the cursor in the URL bar.
 - The mock server answered 404 for routes with a variable in the path (`/users/{{id}}`) when called with a real value.
 - Response handler scripts were sent to the server as part of the request body (GET with a body, invalid JSON on POST).
 - Request lines with spaces in the URL (`?filter=userName eq "x"`) were cut at the first space, and a trailing `HTTP/1.1` was taken as the URL.

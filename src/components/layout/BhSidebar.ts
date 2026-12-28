@@ -19,7 +19,7 @@ defineLightElement(
     <div class="sidebar-section">
       <div class="section-header">
         <span>DRAFTS</span>
-        <button id="newDraftBtn" class="icon-btn" title="New Draft">+</button>
+        <button id="newDraftBtn" class="icon-btn" title="New Request (⌘N)">+</button>
       </div>
       <div id="draftsTree" class="tree-root"></div>
     </div>

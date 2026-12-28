@@ -29,6 +29,7 @@ import {
   serializeDocLocal,
 } from "./utils/format";
 import { createMasker, maskWhileRecording, type Masker, type PageMask } from "./utils/mask";
+import { askDialog, dismissDialog } from "./components/AskDialog";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
 import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
@@ -117,6 +118,10 @@ const previewDocs: Record<string, ParsedHttpFile> = {
 };
 
 let currentDoc: ParsedHttpFile = previewDocs["users.http"];
+/** `currentDoc` as last loaded or saved, to tell whether there are unsaved changes. */
+let savedDoc = JSON.stringify(currentDoc);
+/** No request is open: the builder shows a hint instead. */
+let editorClosed = false;
 
 const workspaceDropdown = new Dropdown(
   $<HTMLButtonElement>("workspaceTrigger"),
@@ -168,6 +173,16 @@ const authTypeSelect = $<HTMLSelectElement>("authTypeSelect");
 const authFields = $<HTMLDivElement>("authFields");
 
 let envPrivateMode = false;
+const noGitInfo: GitRepoInfo = {
+  is_git_repo: false,
+  branch: "",
+  user_name: "",
+  user_email: "",
+  remote_url: "",
+  ahead: 0,
+  behind: 0,
+  changed_count: 0,
+};
 let currentGitInfo: GitRepoInfo = {
   is_git_repo: true,
   branch: "main",
@@ -223,6 +238,10 @@ function renderUrlHighlight(rawUrl: string, vars: Record<string, string>) {
 }
 
 function updateRequestPreview() {
+  if (editorClosed) {
+    requestPreviewPane.textContent = "";
+    return;
+  }
   const req = getActiveReq();
   const vars = resolveVarsMap();
   renderUrlHighlight(req.url, vars);
@@ -627,8 +646,83 @@ async function deleteRequestFromNode(node: CollectionNode, reqIndex: number) {
     doc.requests.splice(reqIndex, 1);
     if (node.is_draft && doc.requests.length === 0) delete previewDocs[node.file_path];
   }
+  if (activeNode?.file_path === node.file_path) dropFromEditor(reqIndex);
   await loadWorkspaceContents();
   showToast("Request deleted");
+}
+
+/** A request was deleted from the open file: close it, or keep the open one in step. */
+function dropFromEditor(reqIndex: number) {
+  if (reqIndex === activeRequestIndex) return closeEditor();
+  if (isTauri()) {
+    const clean = !hasUnsavedChanges();
+    currentDoc.requests.splice(reqIndex, 1);
+    currentDoc.requests.forEach((r, i) => (r.index = i));
+    if (clean) savedDoc = JSON.stringify(currentDoc);
+  }
+  if (reqIndex < activeRequestIndex) activeRequestIndex -= 1;
+}
+
+const responseEls = () =>
+  [respStatus, respTime, respSize, responseBody, responseHeaders, $("responseTests"), $("respTestsBadge")];
+const captureResponse = () => responseEls().map((el) => ({ el, html: el.innerHTML, cls: el.className }));
+const emptyResponse = captureResponse().map(({ el, html }) => ({ el, html }));
+
+/** Preview mode edits its documents in place, so there is never anything to save. */
+const hasUnsavedChanges = () =>
+  isTauri() && !editorClosed && JSON.stringify(currentDoc) !== savedDoc;
+
+/** Before replacing the open request: offer to save it. False means stay on it. */
+async function leaveRequest(): Promise<boolean> {
+  if (!hasUnsavedChanges()) return true;
+  const name = getActiveReq().name || "This request";
+  const choice = await askDialog("Save changes?", `"${name}" has changes that are not saved.`, [
+    { value: "discard", label: "Don't Save" },
+    { value: "save", label: "Save" },
+  ]);
+  if (choice === "discard") return true;
+  if (choice !== "save") return false;
+  try {
+    await saveCurrentCollection();
+  } catch (err) {
+    showToast(`Could not save: ${String(err)}`);
+  }
+  // Still unsaved when saving failed, or when it first has to ask where to save.
+  return !hasUnsavedChanges();
+}
+
+/** Close the open request without touching its file. */
+function closeEditor() {
+  activeNode = null;
+  activeRequestIndex = 0;
+  currentDoc = { file_vars: {}, collection_auth: [], requests: [] };
+  savedDoc = JSON.stringify(currentDoc);
+  editorClosed = true;
+  for (const { el, html } of emptyResponse) el.innerHTML = html;
+  respStatus.className = "status-pill";
+  renderVisualBuilder();
+  renderSaveMenu();
+  renderSidebarTree();
+}
+
+async function newRequest() {
+  closeAllOverlays();
+  if (!(await leaveRequest())) return;
+  if (isTauri() && !activeWorkspace) {
+    // Nowhere to keep a draft yet, so start one that is only on screen.
+    closeEditor();
+    editorClosed = false;
+    renderVisualBuilder();
+    savedDoc = JSON.stringify(currentDoc);
+  } else {
+    try {
+      await createDraft();
+    } catch (err) {
+      return showToast(`Could not create a request: ${String(err)}`);
+    }
+  }
+  urlInput.focus();
+  urlInput.select();
 }
 
 async function duplicateRequestInNode(node: CollectionNode, reqIndex: number) {
@@ -1063,6 +1157,9 @@ function renderHeadersCount(req: ParsedRequest) {
 }
 
 function renderVisualBuilder() {
+  document.querySelector(".request-pane")!.classList.toggle("no-request", editorClosed);
+  $("emptyAddWorkspaceBtn").classList.toggle("hidden", Boolean(activeWorkspace) || !isTauri());
+  if (editorClosed) return updateRequestPreview();
   const req = getActiveReq();
   reqNameInput.value = req.name;
   activeCollectionLabel.textContent = activeNode?.display_name ?? "Scratch";
@@ -1273,6 +1370,7 @@ function renderSidebarTree() {
             } else {
               delete previewDocs[node.file_path];
             }
+            if (activeNode?.file_path === node.file_path) closeEditor();
             await loadWorkspaceContents();
             showToast(`Deleted ${node.display_name}`);
           },
@@ -1375,7 +1473,9 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
     );
   };
 
-  row.onclick = () => selectRequest(node, req.index);
+  row.onclick = async () => {
+    if (await leaveRequest()) await selectRequest(node, req.index);
+  };
   row.oncontextmenu = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1413,6 +1513,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
       } else {
         delete previewDocs[node.file_path];
       }
+      if (activeNode?.file_path === node.file_path) closeEditor();
       await loadWorkspaceContents();
     };
     row.appendChild(del);
@@ -1518,6 +1619,8 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
     currentDoc = previewDocs[node.file_path];
   }
 
+  editorClosed = false;
+
   const reqMeta = node.requests[reqIndex];
   if (reqMeta?.author && !node.is_draft) {
     const timePart = reqMeta.updated_at ? ` · ${reqMeta.updated_at}` : "";
@@ -1533,6 +1636,7 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   renderSaveMenu();
 
   renderVisualBuilder();
+  savedDoc = JSON.stringify(currentDoc);
   renderSidebarTree();
 }
 
@@ -1588,28 +1692,81 @@ function renderWorkspaceDropdown() {
       label: ws.path === activeWorkspace ? `${ws.name} ✓` : ws.name,
       active: ws.path === activeWorkspace,
       onSelect: async () => {
-        activeWorkspace = ws.path;
-        sessionGlobals = {};
-        activeNode = null;
-        renderWorkspaceDropdown();
-        await loadWorkspaceContents();
+        if (await leaveRequest()) await openWorkspace(ws.path);
       },
+      remove: { title: `Close ${ws.name}`, onClick: () => closeWorkspace(ws) },
     }))
   );
 }
 
-async function openAddWorkspace() {
-  if (!isTauri()) return showToast("Run `npm run tauri dev` to open a local folder");
+/** Switch to a workspace and open its first request. */
+async function openWorkspace(path: string) {
+  activeWorkspace = path;
+  sessionGlobals = {};
+  closeEditor();
+  renderWorkspaceDropdown();
+  await loadWorkspaceContents();
+  const first = treeNodes[0];
+  if (first?.requests.length) await selectRequest(first, 0);
+}
+
+/** Take a workspace off the list. Its folder is never touched. */
+async function closeWorkspace(ws: SavedWorkspace) {
+  const choice = await askDialog(
+    `Close "${ws.name}"?`,
+    "It is removed from the workspace list. The folder and its files stay on disk, and you can add it again with +." +
+      (ws.local_only ? " You will have to turn on Local-only again in Settings." : ""),
+    [{ value: "close", label: "Close Workspace" }]
+  );
+  if (choice !== "close") return;
+  const isActive = ws.path === activeWorkspace;
+  if (isActive && !(await leaveRequest())) return;
+  try {
+    workspaces = isTauri()
+      ? await invoke<SavedWorkspace[]>("remove_workspace", { path: ws.path })
+      : workspaces.filter((w) => w.path !== ws.path);
+  } catch (err) {
+    return showToast(`Workspace error: ${String(err)}`);
+  }
+  if (!isActive) return renderWorkspaceDropdown();
+  if (workspaces.length > 0) await openWorkspace(workspaces[0].path);
+  else showNoWorkspace();
+}
+
+function showNoWorkspace() {
+  activeWorkspace = null;
+  sessionGlobals = {};
+  treeNodes = [];
+  currentGitInfo = { ...noGitInfo };
+  loadedEnvs = {};
+  closeEditor();
+  renderWorkspaceDropdown();
+  renderGitBadge();
+  renderEnvDropdown([], "");
+}
+
+/** Let the user pick a folder and put it on the list. Returns its path. */
+async function pickWorkspace(): Promise<string | null> {
+  if (!isTauri()) {
+    showToast("Run `npm run tauri dev` to open a local folder");
+    return null;
+  }
   try {
     const picked = await invoke<string | null>("pick_folder");
-    if (!picked) return;
-    await invoke("add_workspace", { path: picked });
-    activeWorkspace = picked;
-    sessionGlobals = {};
-    await refreshWorkspaces();
+    if (!picked) return null;
+    workspaces = await invoke<SavedWorkspace[]>("add_workspace", { path: picked });
+    // The saved path can differ from the picked one (symlinks); a new entry goes last.
+    return (workspaces.find((w) => w.path === picked) ?? workspaces[workspaces.length - 1]).path;
   } catch (err) {
     showToast(`Workspace error: ${String(err)}`);
+    return null;
   }
+}
+
+async function openAddWorkspace() {
+  if (!(await leaveRequest())) return;
+  const path = await pickWorkspace();
+  if (path) await openWorkspace(path);
 }
 
 async function refreshWorkspaces() {
@@ -1626,16 +1783,9 @@ async function refreshWorkspaces() {
   applyTheme(appSettings.theme);
   workspaces = await invoke<SavedWorkspace[]>("get_workspaces");
 
-  if (workspaces.length === 0) {
-    activeWorkspace = null;
-    renderWorkspaceDropdown();
-    return;
-  }
-  if (!activeWorkspace || !workspaces.some((w) => w.path === activeWorkspace)) {
-    activeWorkspace = workspaces[0].path;
-  }
-  renderWorkspaceDropdown();
-  await loadWorkspaceContents();
+  if (workspaces.length === 0) return showNoWorkspace();
+  const current = workspaces.find((w) => w.path === activeWorkspace) ?? workspaces[0];
+  await openWorkspace(current.path);
 }
 
 function isActiveWorkspaceLocalOnly(): boolean {
@@ -1721,9 +1871,6 @@ async function loadWorkspaceContents() {
   });
   await refreshEnvironments();
   renderSidebarTree();
-  if (!activeNode && treeNodes.length > 0 && treeNodes[0].requests.length > 0) {
-    await selectRequest(treeNodes[0], 0);
-  }
 }
 
 /**
@@ -1879,9 +2026,15 @@ $("confirmSaveTargetBtn").onclick = async () => {
 };
 
 async function saveCurrentCollection() {
+  if (editorClosed) return;
   if (isTauri() && !activeWorkspace) {
-    showToast("Add or open a workspace first");
-    return openAddWorkspace();
+    showToast("Pick a folder to save this request in");
+    const path = await pickWorkspace();
+    if (!path) return;
+    // Unlike openWorkspace(), keep the request that is being saved.
+    activeWorkspace = path;
+    renderWorkspaceDropdown();
+    await loadWorkspaceContents();
   }
   if (!activeNode) {
     openSaveTargetModal();
@@ -1900,11 +2053,13 @@ async function saveCurrentCollection() {
     path: resolveFilePath(activeNode.file_path),
     content,
   });
+  savedDoc = JSON.stringify(currentDoc);
   await loadWorkspaceContents();
   showToast("Saved");
 }
 
 async function sendActiveRequest() {
+  if (editorClosed) return;
   const req = getActiveReq();
   respStatus.textContent = "Sending...";
   respStatus.className = "status-pill";
@@ -2240,13 +2395,21 @@ $("newCollectionBtn").onclick = async () => {
   if (created) await selectRequest(created, 0);
 };
 
-$("newDraftBtn").onclick = async () => {
-  const id = `draft-${Math.floor(Date.now() / 1000)}`;
+$("newDraftBtn").onclick = newRequest;
+$("emptyNewRequestBtn").onclick = newRequest;
+$("emptyAddWorkspaceBtn").onclick = openAddWorkspace;
+$("closeRequestBtn").onclick = async () => {
+  if (await leaveRequest()) closeEditor();
+};
+
+async function createDraft() {
+  // Milliseconds, so two quick presses do not write to the same file.
+  const id = `draft-${Date.now()}`;
   if (isTauri() && activeWorkspace) {
     const full = await invoke<string>("save_draft", {
       workspacePath: activeWorkspace,
       name: id,
-      content: "### Draft Request\nGET https://httpbin.org/get\n",
+      content: "### New Request\nGET https://httpbin.org/get\n",
     });
     await loadWorkspaceContents();
     const rel = full.replace(`${activeWorkspace}/`, "");
@@ -2259,7 +2422,7 @@ $("newDraftBtn").onclick = async () => {
       requests: [
         {
           index: 0,
-          name: "Draft Request",
+          name: "New Request",
           method: "GET",
           url: "https://httpbin.org/get",
           protocol: "Http",
@@ -2273,7 +2436,7 @@ $("newDraftBtn").onclick = async () => {
     const node = treeNodes.find((n) => n.file_path === rel);
     if (node) await selectRequest(node, 0);
   }
-};
+}
 
 function renderSaveMenu() {
   const cols = treeNodes.filter((n) => !n.is_draft && n.file_path !== activeNode?.file_path);
@@ -2311,6 +2474,7 @@ $("copyRespBtn").onclick = async () => {
 };
 
 function closeAllOverlays() {
+  dismissDialog();
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   methodMenu.classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
@@ -2443,7 +2607,7 @@ window.addEventListener("keydown", (e) => {
     saveCurrentCollection();
   } else if (mod && key === "n") {
     e.preventDefault();
-    $("newDraftBtn").click();
+    newRequest();
   } else if (mod && key === "i") {
     e.preventDefault();
     $("importCurlBtn").click();
@@ -3144,11 +3308,12 @@ async function beginRecording(): Promise<{ workspace: string }> {
   const envs = loadedEnvs;
   const envName = activeEnvName;
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const closed = editorClosed;
+  const saved = savedDoc;
   const badge = { html: reqAuthorBadge.innerHTML, cls: reqAuthorBadge.className };
   const builderTab = document.querySelector<HTMLElement>(".btab.active");
   const rightTab = document.querySelector<HTMLElement>("#responsePane .active");
-  const response = [respStatus, respTime, respSize, responseBody, responseHeaders, $("responseTests"), $("respTestsBadge")]
-    .map((el) => ({ el, html: el.innerHTML, cls: el.className }));
+  const response = captureResponse();
 
   currentDoc = structuredClone(doc);
   sessionGlobals = { ...globals };
@@ -3169,6 +3334,8 @@ async function beginRecording(): Promise<{ workspace: string }> {
     currentDoc = doc;
     activeNode = node;
     activeRequestIndex = index;
+    editorClosed = closed;
+    savedDoc = saved;
     sessionGlobals = globals;
     loadedEnvs = envs;
     renderEnvDropdown(Object.keys(envs).sort(), envName);
@@ -3199,6 +3366,9 @@ async function playRecorderStep(step: RecorderStep): Promise<unknown> {
   if (step.action === "end") return endRecording?.();
   if (!endRecording) throw new Error("No recording is running");
   closeAllOverlays();
+  if (editorClosed && ["set_url", "set_body", "send"].includes(step.action)) {
+    throw new Error("No request is open; start with open_request");
+  }
 
   switch (step.action) {
     case "open_request": {
