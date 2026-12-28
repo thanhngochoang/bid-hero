@@ -2,6 +2,7 @@ use crate::{
     auth::{build_digest_header, fetch_oauth2_client_credentials, sign_aws_sigv4},
     env::{interpolate, load_environments, load_environments_for_file, resolve_var_map},
     http_file::{ParsedRequest, RequestProtocol},
+    mock_server::normalize_mock_path,
     script::run_response_handler,
     tests_engine::{evaluate_assertions, extract_variables, AssertionOutcome},
 };
@@ -95,6 +96,16 @@ pub async fn execute_request_in(
     collection_auth: &[(String, String)],
     req: &ParsedRequest,
 ) -> Result<ExecutionResult, String> {
+    execute(ctx, file_vars, collection_auth, req, None).await
+}
+
+async fn execute(
+    ctx: &RequestContext<'_>,
+    file_vars: &HashMap<String, String>,
+    collection_auth: &[(String, String)],
+    req: &ParsedRequest,
+    mock_origin: Option<&str>,
+) -> Result<ExecutionResult, String> {
     let envs = match (ctx.workspace_root, ctx.file_path) {
         (Some(root), Some(file)) => load_environments_for_file(root, file),
         (Some(root), None) => load_environments(root),
@@ -104,7 +115,10 @@ pub async fn execute_request_in(
     scoped_vars.extend(ctx.globals.iter().map(|(k, v)| (k.clone(), v.clone())));
     let vars = resolve_var_map(&envs, ctx.active_env, &scoped_vars);
 
-    let url = interpolate(&req.url, &vars);
+    let url = match mock_origin {
+        Some(origin) => mock_url(&req.url, &vars, origin),
+        None => interpolate(&req.url, &vars),
+    };
     let effective_headers = resolve_effective_headers(req, collection_auth);
     let headers: Vec<(String, String)> = effective_headers
         .iter()
@@ -112,13 +126,29 @@ pub async fn execute_request_in(
         .collect();
     let body = req.body.as_ref().map(|b| interpolate(b, &vars));
 
+    if mock_origin.is_some() {
+        if !matches!(req.protocol, RequestProtocol::Http | RequestProtocol::GraphQL) {
+            return Err("Only HTTP and GraphQL requests can run while recording".into());
+        }
+        let needs_token = headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("X-Auth-Type") && v.eq_ignore_ascii_case("OAuth2"))
+            && !headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("X-OAuth2-Access-Token") && !v.trim().is_empty());
+        if needs_token {
+            return Err("Fetching an OAuth2 token is blocked while recording".into());
+        }
+    }
+
     let mut result = match req.protocol {
         RequestProtocol::WebSocket => run_websocket(&url, body.as_deref()).await,
         RequestProtocol::Sse => run_sse(&url, &headers).await,
         RequestProtocol::Mqtt => run_mqtt(&url, body.as_deref()).await,
         RequestProtocol::Grpc => run_grpc(&url, &headers, body.as_deref()).await,
         RequestProtocol::Http | RequestProtocol::GraphQL => {
-            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol).await
+            let direct = mock_origin.is_some();
+            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol, direct).await
         }
     }?;
 
@@ -136,20 +166,44 @@ pub async fn execute_request_in(
     Ok(result)
 }
 
+/// Like [`execute_request_in`], but the request goes to the mock server at `mock_origin`
+/// (e.g. `http://127.0.0.1:4567`) and never to its real host. Requests the mock cannot stand
+/// in for are refused.
+pub async fn execute_request_mocked(
+    ctx: &RequestContext<'_>,
+    file_vars: &HashMap<String, String>,
+    collection_auth: &[(String, String)],
+    req: &ParsedRequest,
+    mock_origin: &str,
+) -> Result<ExecutionResult, String> {
+    execute(ctx, file_vars, collection_auth, req, Some(mock_origin)).await
+}
+
+/// The mock-server URL for a request. Built from the raw URL, as the mock's routes are, so a
+/// path prefix inside `{{baseUrl}}` does not end up in the path.
+fn mock_url(raw_url: &str, vars: &HashMap<String, String>, origin: &str) -> String {
+    let query = raw_url.split_once('?').map(|(_, q)| format!("?{q}")).unwrap_or_default();
+    let path_and_query = format!("{}{query}", normalize_mock_path(raw_url));
+    format!("{origin}{}", interpolate(&path_and_query, vars))
+}
+
 async fn run_http(
     method_str: &str,
     url: &str,
     headers: &[(String, String)],
     body: Option<&str>,
     protocol: &RequestProtocol,
+    direct: bool,
 ) -> Result<ExecutionResult, String> {
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|e| format!("Invalid HTTP method '{method_str}': {e}"))?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+    if direct {
+        // A mocked request must not leave the machine through a configured proxy.
+        client = client.no_proxy();
+    }
+    let client = client.build().map_err(|e| e.to_string())?;
 
     let mut builder = client.request(method.clone(), url);
     let mut has_content_type = false;

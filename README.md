@@ -177,9 +177,48 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 }
 ```
 
-> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`).
+> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`) and `record_app`.
 
-**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`.
+**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`, `record_app`.
+
+### Record the App (macOS)
+
+`record_app` plays a script in the open BidHero window and saves it as an animated **WebP**. The app captures its own web view, so macOS does **not** need the Screen Recording permission. While recording, requests go to a local mock server built from your collections, never to the real hosts.
+
+1. Open BidHero with a workspace and turn on **Settings > Allow recording** (off by default).
+2. Call the `record_app` MCP tool, or run the same thing from a shell without an MCP client:
+
+```bash
+bid-hero-mcp record script.json --out demo.webp
+```
+
+```json
+{
+  "steps": [
+    { "action": "open_request", "file": "users.http", "index": 0 },
+    { "action": "send" },
+    { "action": "select_tab", "tab": "response_headers" },
+    { "action": "wait", "ms": 800 }
+  ]
+}
+```
+
+| Action | Fields |
+|---|---|
+| `open_request` | `file` (relative to the workspace), `index` (default 0) |
+| `set_url` / `set_body` | `url` / `body` (shown and sent, never saved) |
+| `select_tab` | `tab`: `params`, `auth`, `headers`, `body`, `vars`, `tests`, `response_body`, `response_headers`, `response_tests`, `request_preview` |
+| `send` | sends the open request and waits for the response |
+| `run_collection` | `file` |
+| `set_theme` | `theme`: `dark`, `midnight`, `light` |
+| `wait` | `ms` |
+
+- Without `--out` / `output_path` the file goes to Downloads. Existing files are never overwritten.
+- Limits: 60 seconds, 100 steps, 1-15 fps (default 8).
+- If a step fails, the recording stops, the part so far is saved, and the report has `"completed": false`.
+- Your mouse and keyboard are ignored in the window while it records, and it returns to its previous state afterwards.
+- The title bar, system dialogs, and the mouse pointer are not captured. Whatever is on screen is, so check the file before sharing it.
+- WebSocket, SSE, MQTT, and gRPC requests and OAuth2 token fetches are refused while recording.
 
 ---
 

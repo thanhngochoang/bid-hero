@@ -2,7 +2,12 @@ use http_client_core::{
     auth, bid_bundle, collection_runner, curl, env, external_import, git, http_file, mock_server,
     openapi, runner, workspace,
 };
+use recording_state::RecordingState;
 use std::{fs, path::PathBuf, sync::Mutex};
+
+#[cfg(target_os = "macos")]
+mod recorder;
+mod recording_state;
 
 struct MockServerState(Mutex<Option<mock_server::MockServerHandle>>);
 
@@ -19,9 +24,32 @@ fn get_settings() -> workspace::AppSettings {
 }
 
 #[tauri::command]
-fn save_settings(settings: workspace::AppSettings) -> Result<workspace::AppSettings, String> {
+fn save_settings(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+    settings: workspace::AppSettings,
+) -> Result<workspace::AppSettings, String> {
     workspace::save_app_settings(&settings).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    recorder::apply_setting(&app, settings.allow_recording);
     Ok(settings)
+}
+
+/// The page's answer to a `recorder-step` event.
+#[tauri::command]
+fn recorder_reply(
+    state: tauri::State<'_, RecordingState>,
+    id: u64,
+    error: Option<String>,
+    value: Option<serde_json::Value>,
+) {
+    state.answer(id, error.map_or(Ok(value.unwrap_or_default()), Err));
+}
+
+fn refuse_while_recording(state: &RecordingState) -> Result<(), String> {
+    if state.is_recording() {
+        return Err("Fetching a token is blocked while recording".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -172,6 +200,7 @@ fn serialize_http_content(parsed: http_file::ParsedHttpFile, file_path: Option<S
 
 #[tauri::command]
 async fn execute_http_request(
+    recording: tauri::State<'_, RecordingState>,
     workspace_path: Option<String>,
     file_path: Option<String>,
     active_env: Option<String>,
@@ -193,7 +222,11 @@ async fn execute_http_request(
         active_env: active_env.as_deref(),
         globals: &globals,
     };
-    runner::execute_request_in(&ctx, &parsed.file_vars, &parsed.collection_auth, req).await
+    let (vars, auth) = (&parsed.file_vars, &parsed.collection_auth);
+    match recording.request_target()? {
+        Some(origin) => runner::execute_request_mocked(&ctx, vars, auth, req, &origin).await,
+        None => runner::execute_request_in(&ctx, vars, auth, req).await,
+    }
 }
 
 #[tauri::command]
@@ -317,23 +350,27 @@ fn generate_docs(workspace_path: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn oauth2_fetch_token(
+    recording: tauri::State<'_, RecordingState>,
     token_url: String,
     client_id: String,
     client_secret: String,
     scope: Option<String>,
 ) -> Result<String, String> {
+    refuse_while_recording(&recording)?;
     auth::fetch_oauth2_client_credentials(&token_url, &client_id, &client_secret, scope.as_deref())
         .await
 }
 
 #[tauri::command]
 async fn oauth2_pkce_authorize(
+    recording: tauri::State<'_, RecordingState>,
     auth_url: String,
     token_url: String,
     client_id: String,
     scope: Option<String>,
 ) -> Result<String, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    refuse_while_recording(&recording)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("Failed to bind local OAuth callback: {e}"))?;
@@ -412,16 +449,18 @@ fn git_abort_merge(repo_path: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn run_collection(
+    recording: tauri::State<'_, RecordingState>,
     workspace_path: String,
     rel_file: String,
     active_env: Option<String>,
 ) -> Result<collection_runner::CollectionRunReport, String> {
-    collection_runner::run_collection_file(
-        &PathBuf::from(workspace_path),
-        &rel_file,
-        active_env.as_deref(),
-    )
-    .await
+    let (root, env) = (PathBuf::from(workspace_path), active_env.as_deref());
+    match recording.request_target()? {
+        Some(origin) => {
+            collection_runner::run_collection_file_mocked(&root, &rel_file, env, &origin).await
+        }
+        None => collection_runner::run_collection_file(&root, &rel_file, env).await,
+    }
 }
 
 #[tauri::command]
@@ -498,14 +537,22 @@ fn set_macos_app_icon() {
 pub fn run() {
     tauri::Builder::default()
         .manage(MockServerState(Mutex::new(None)))
+        .manage(RecordingState::default())
         .setup(|_app| {
             #[cfg(target_os = "macos")]
-            set_macos_app_icon();
+            {
+                set_macos_app_icon();
+                recorder::apply_setting(
+                    _app.handle(),
+                    workspace::load_app_settings().allow_recording,
+                );
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            recorder_reply,
             get_workspaces,
             pick_folder,
             pick_file,

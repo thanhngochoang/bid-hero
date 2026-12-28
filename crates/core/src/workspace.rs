@@ -61,6 +61,9 @@ pub struct SavedWorkspace {
 pub struct AppSettings {
     pub theme: String,
     pub drafts_dir: Option<String>,
+    /// Let local tools (`bid-hero-mcp`) record the app window. Off unless the user turns it on.
+    #[serde(default)]
+    pub allow_recording: bool,
 }
 
 impl Default for AppSettings {
@@ -68,11 +71,12 @@ impl Default for AppSettings {
         Self {
             theme: "dark".to_string(),
             drafts_dir: None,
+            allow_recording: false,
         }
     }
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("bid-hero")
