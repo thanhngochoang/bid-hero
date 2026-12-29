@@ -5,6 +5,11 @@ defineLightElement(
   `
   <section class="pane request-pane">
     <button id="toggleResponseBtn" class="edge-toggle edge-toggle-right" type="button" title="Drag to resize or click to toggle Response"><span class="edge-grip-bar"></span></button>
+    <div id="noRequest" class="no-request-hint">
+      <p>No request open</p>
+      <button id="emptyNewRequestBtn" class="btn btn-primary" type="button">New Request (⌘N)</button>
+      <button id="emptyAddWorkspaceBtn" class="btn btn-secondary" type="button">Open a Workspace</button>
+    </div>
     <div class="pane-toolbar">
       <div class="file-title-group">
         <span id="activeCollectionLabel" class="collection-crumb">Collection</span>
@@ -18,6 +23,7 @@ defineLightElement(
           <button id="saveSplitTrigger" class="btn btn-secondary split-arrow" type="button" aria-haspopup="menu" aria-expanded="false" title="Move / Save options">▾</button>
           <div id="saveSplitMenu" class="method-menu hidden" style="right:0;left:auto;min-width:195px;"></div>
         </div>
+        <button id="closeRequestBtn" class="icon-btn" type="button" title="Close request">✕</button>
       </div>
     </div>
 

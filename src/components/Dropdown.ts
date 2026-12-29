@@ -4,6 +4,8 @@ export interface DropdownOption {
   active?: boolean;
   className?: string;
   onSelect?: () => void;
+  /** Adds a ✕ button after the option. */
+  remove?: { title: string; onClick: () => void };
 }
 
 export class Dropdown {
@@ -59,7 +61,26 @@ export class Dropdown {
         this.close();
         opt.onSelect?.();
       });
-      this.menu.appendChild(item);
+      if (!opt.remove) {
+        this.menu.appendChild(item);
+        continue;
+      }
+      const { title, onClick } = opt.remove;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-btn";
+      remove.textContent = "✕";
+      remove.title = title;
+      remove.setAttribute("aria-label", title);
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.close();
+        onClick();
+      });
+      const row = document.createElement("div");
+      row.className = "ctx-row";
+      row.append(item, remove);
+      this.menu.appendChild(row);
     }
   }
 }

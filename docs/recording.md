@@ -107,5 +107,6 @@ Look at the file before handing it over. It shows whatever was on screen, includ
 | `Cannot read the private values in ...` | That file is not valid JSON, so its values could not be masked. Ask the user to fix it |
 | `... already exists` | Pick another file name; files are never overwritten |
 | `No collection '...' in the open workspace` | Check the path and which workspace is open |
+| `No request is open; start with open_request` | Add an `open_request` step first |
 | `Only HTTP and GraphQL requests can run while recording` | Leave out WebSocket, SSE, MQTT, and gRPC requests |
 | `Fetching an OAuth2 token is blocked while recording` | Pick a request that does not fetch a token |

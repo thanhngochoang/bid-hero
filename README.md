@@ -69,7 +69,7 @@ BidHero supports migrating from (and reading directly in-place via Workspace For
 - **Themes**: Built-in **Dark**, **Midnight Blue**, and **Light** themes in **Settings**.
 
 ### Git Sync & Local-Only Mode
-- **Multi-Workspace**: Switch or add multiple project folders from the header split button.
+- **Multi-Workspace**: Switch or add multiple project folders from the header split button, and close one with ✕ (its files stay on disk).
 - **Unified Git Sync Pill**: Displays active branch, author avatar/name, ahead/behind commit counts, and changed file count. Run **Pull / Commit & Push** directly from the UI.
 - **Conflict Resolver**: Built-in merge conflict resolution (`Mine`, `Theirs`, `Keep Both`, `Abort Merge`) when `git pull` hits conflicts in `.http` files.
 - **Local-Only Mode**: Point BidHero at any project repository without tracking `.http` files in Git when you want a purely local workflow.
@@ -86,7 +86,7 @@ BidHero supports migrating from (and reading directly in-place via Workspace For
 | --- | --- |
 | Send Request | `⌘ / Ctrl + ↵` |
 | Save Collection / Draft | `⌘ / Ctrl + S` |
-| New Draft | `⌘ / Ctrl + N` |
+| New Request | `⌘ / Ctrl + N` |
 | Import cURL | `⌘ / Ctrl + I` |
 | Focus URL Bar | `⌘ / Ctrl + L` |
 | Filter Requests | `⌘ / Ctrl + K` |
