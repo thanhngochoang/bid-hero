@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod record_cli;
+mod ui_cli;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServerConfig {
@@ -47,6 +48,9 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "record") {
         std::process::exit(record_cli::run(&args[1..]).await);
+    }
+    if args.first().is_some_and(|a| a == "ui" || a == "snapshot") {
+        std::process::exit(ui_cli::run(&args).await);
     }
     let cfg = ServerConfig::from_args_and_env();
     let stdin = BufReader::new(tokio::io::stdin());
@@ -108,7 +112,7 @@ pub async fn handle_jsonrpc_line(line: &str, cfg: &ServerConfig) -> Option<Value
         "tools/list" => Some(json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "tools": tool_definitions() }
+            "result": { "tools": all_tools() }
         })),
         "tools/call" => {
             let tool_name = params
@@ -119,9 +123,15 @@ pub async fn handle_jsonrpc_line(line: &str, cfg: &ServerConfig) -> Option<Value
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let res = match dispatch_tool(tool_name, &args, cfg).await {
-                Ok(text) => json!({
-                    "content": [{ "type": "text", "text": text }],
+            let result = match ui_cli::call_tool(tool_name, &args, cfg.read_only).await {
+                Some(result) => result,
+                None => dispatch_tool(tool_name, &args, cfg)
+                    .await
+                    .map(|text| vec![json!({ "type": "text", "text": text })]),
+            };
+            let res = match result {
+                Ok(content) => json!({
+                    "content": content,
                     "isError": false
                 }),
                 Err(err) => json!({
@@ -137,6 +147,12 @@ pub async fn handle_jsonrpc_line(line: &str, cfg: &ServerConfig) -> Option<Value
             "error": { "code": -32601, "message": format!("Method not found: {other}") }
         })),
     }
+}
+
+fn all_tools() -> Vec<Value> {
+    let mut tools = tool_definitions().as_array().cloned().unwrap_or_default();
+    tools.extend(ui_cli::tool_definitions());
+    tools
 }
 
 fn tool_definitions() -> Value {
@@ -255,18 +271,20 @@ fn tool_definitions() -> Value {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": recording::MAX_STEPS,
-                        "description": "Actions to play in order. Fields per action: open_request {file, index}; set_url {url}; set_body {body}; select_tab {tab}; send {}; run_collection {file}; set_theme {theme}; wait {ms}. Edits are not saved.",
+                        "description": "Actions to play in order. Fields per action: open_request {file, index}; set_url {url}; set_body {body}; select_tab {tab}; send {}; run_collection {file}; set_theme {theme}; click {code}; menu {code}; type {code, text}; wait {ms}. Codes come from ui_snapshot. Edits are not saved.",
                         "items": {
                             "type": "object",
                             "required": ["action"],
                             "properties": {
-                                "action": { "type": "string", "enum": ["open_request", "set_url", "set_body", "select_tab", "send", "run_collection", "set_theme", "wait"] },
+                                "action": { "type": "string", "enum": ["open_request", "set_url", "set_body", "select_tab", "send", "run_collection", "set_theme", "click", "menu", "type", "wait"] },
                                 "file": { "type": "string", "description": "Collection path relative to the workspace, as in list_collections." },
                                 "index": { "type": "integer", "description": "Zero-based request index (default 0)." },
                                 "url": { "type": "string" },
                                 "body": { "type": "string" },
                                 "tab": { "type": "string", "enum": recording::TABS },
                                 "theme": { "type": "string", "enum": recording::THEMES },
+                                "code": { "type": "string", "description": "Control code from ui_snapshot, such as env.menu." },
+                                "text": { "type": "string" },
                                 "ms": { "type": "integer" }
                             }
                         }
@@ -506,6 +524,7 @@ mod tests {
         assert!(arr.iter().any(|t| t["name"] == "run_request"));
         assert!(arr.iter().any(|t| t["name"] == "list_collections"));
         assert!(arr.iter().any(|t| t["name"] == "import_curl"));
+        assert!(arr.iter().any(|t| t["name"] == "ui_snapshot"));
     }
 
     async fn call(name: &str, arguments: Value, cfg: &ServerConfig) -> (bool, String) {

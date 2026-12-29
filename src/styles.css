@@ -1546,4 +1546,20 @@ kbd {
 .ctx-row .ctx-item { flex: 1; min-width: 0; }
 .ask-card { width: min(420px, calc(100vw - 32px)); }
 .ask-message { margin: 0; line-height: 1.5; }
+.ask-error { margin: 0; color: var(--red); }
+.ask-error:empty { display: none; }
+/* Can be opened from another dialog. */
+#askModal { z-index: 110; }
 .btn-danger { background: var(--red); border-color: var(--red); color: #fff; }
+
+/* Control codes drawn on a snapshot for AI agents. */
+.code-labels { position: fixed; inset: 0; z-index: 1000; pointer-events: none; }
+.code-labels span {
+  position: absolute;
+  padding: 0 2px;
+  background: #ffe34d;
+  color: #000;
+  font: 600 9px/11px var(--mono);
+  white-space: nowrap;
+  border-radius: 2px;
+}

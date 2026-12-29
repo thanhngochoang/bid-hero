@@ -29,10 +29,13 @@ fn accepts_every_documented_step() {
             {"action":"send"},
             {"action":"run_collection","file":"users.http"},
             {"action":"set_theme","theme":"light"},
+            {"action":"click","code":"env.menu"},
+            {"action":"menu","code":"tree.toggle:users.http"},
+            {"action":"type","code":"req.name","text":"Demo"},
             {"action":"wait","ms":800}]}"#,
     )
     .unwrap();
-    assert_eq!(req.steps.len(), 8);
+    assert_eq!(req.steps.len(), 11);
     assert_eq!(req.fps(), 8);
 }
 

@@ -1,11 +1,13 @@
 export interface DropdownOption {
   value: string;
+  /** For agents; made from the menu's code and `value` by default. */
+  code?: string;
   label: string;
   active?: boolean;
   className?: string;
   onSelect?: () => void;
   /** Adds a ✕ button after the option. */
-  remove?: { title: string; onClick: () => void };
+  remove?: { title: string; code: string; onClick: () => void };
 }
 
 export class Dropdown {
@@ -14,7 +16,8 @@ export class Dropdown {
   constructor(
     private trigger: HTMLButtonElement,
     private menu: HTMLElement,
-    private labelEl?: HTMLElement
+    private labelEl?: HTMLElement,
+    private code = trigger.dataset.code
   ) {
     Dropdown.instances.add(this);
     this.trigger.addEventListener("click", (e) => {
@@ -54,6 +57,7 @@ export class Dropdown {
     for (const opt of options) {
       const item = document.createElement("button");
       item.type = "button";
+      item.dataset.code = opt.code ?? `${this.code}:${opt.value || "none"}`;
       item.className = `ctx-item${opt.active ? " active" : ""}${opt.className ? ` ${opt.className}` : ""}`;
       item.textContent = opt.label;
       item.addEventListener("click", (e) => {
@@ -65,9 +69,10 @@ export class Dropdown {
         this.menu.appendChild(item);
         continue;
       }
-      const { title, onClick } = opt.remove;
+      const { title, code, onClick } = opt.remove;
       const remove = document.createElement("button");
       remove.type = "button";
+      remove.dataset.code = code;
       remove.className = "icon-btn";
       remove.textContent = "✕";
       remove.title = title;

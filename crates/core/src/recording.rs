@@ -3,8 +3,11 @@
 //! The desktop app does the recording; `bid-hero-mcp` sends it a [`RecordRequest`] as one JSON
 //! line and gets one JSON line back: `{"ok": RecordReport}` or `{"error": "..."}`.
 
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub const DEFAULT_FPS: u32 = 8;
 pub const MAX_FPS: u32 = 15;
@@ -32,6 +35,10 @@ pub enum Step {
     Send,
     RunCollection { file: String },
     SetTheme { theme: String },
+    /// Use any control by its code, as in [`crate::ui_control`].
+    Click { code: String },
+    Menu { code: String },
+    Type { code: String, text: String },
     Wait { ms: u64 },
 }
 
@@ -172,48 +179,62 @@ pub fn resolve_output_path(requested: Option<&Path>, default_dir: &Path) -> Resu
     Ok(path)
 }
 
-/// The socket the desktop app listens on while "Allow recording" is on.
+/// The socket the desktop app listens on while "Allow recording" or "Allow agent control" is on.
 pub fn socket_path() -> PathBuf {
     crate::workspace::config_dir().join("record.sock")
 }
 
 /// Ask the running app to record `req` and wait for the result.
-#[cfg(unix)]
 pub async fn request_recording(socket: &Path, req: &RecordRequest) -> Result<RecordReport, String> {
+    req.validate()?;
+    let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
+    // The app enforces the duration cap; this only guards against it hanging.
+    let limit = Duration::from_millis(MAX_DURATION_MS * 2);
+    exchange(socket, line, limit, "Allow recording").await
+}
+
+/// Send one line to the running app and read its one-line answer. `setting` is what the user has
+/// to turn on for the app to listen.
+#[cfg(unix)]
+pub(crate) async fn exchange<T: DeserializeOwned>(
+    socket: &Path,
+    mut line: String,
+    limit: Duration,
+    setting: &str,
+) -> Result<T, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[derive(Deserialize)]
     #[serde(rename_all = "snake_case")]
-    enum Reply {
-        Ok(RecordReport),
+    enum Reply<T> {
+        Ok(T),
         Error(String),
     }
 
-    req.validate()?;
     let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
-        format!(
-            "Cannot reach BidHero ({e}). Open the app and turn on Settings > Allow recording."
-        )
+        format!("Cannot reach BidHero ({e}). Open the app and turn on Settings > {setting}.")
     })?;
     let (read, mut write) = stream.into_split();
-    let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
     line.push('\n');
     write.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
 
-    // The app enforces the duration cap; this only guards against it hanging.
-    let limit = std::time::Duration::from_millis(MAX_DURATION_MS * 2);
     let reply = tokio::time::timeout(limit, BufReader::new(read).lines().next_line())
         .await
-        .map_err(|_| "BidHero did not finish the recording in time".to_string())?
+        .map_err(|_| "BidHero did not finish in time".to_string())?
         .map_err(|e| e.to_string())?
-        .ok_or("BidHero closed the connection before finishing the recording")?;
+        .ok_or("BidHero closed the connection before finishing")?;
     match serde_json::from_str(&reply).map_err(|e| format!("Unexpected reply from BidHero: {e}"))? {
-        Reply::Ok(report) => Ok(report),
+        Reply::Ok(value) => Ok(value),
         Reply::Error(message) => Err(message),
     }
 }
 
 #[cfg(not(unix))]
-pub async fn request_recording(_socket: &Path, _req: &RecordRequest) -> Result<RecordReport, String> {
-    Err("Recording is only supported on macOS for now".into())
+pub(crate) async fn exchange<T: DeserializeOwned>(
+    _socket: &Path,
+    _line: String,
+    _limit: Duration,
+    _setting: &str,
+) -> Result<T, String> {
+    Err("Only supported on macOS for now".into())
 }

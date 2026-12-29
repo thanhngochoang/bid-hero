@@ -11,11 +11,11 @@ defineLightElement(
         <span id="respSize" class="meta-text"></span>
       </div>
       <div class="tab-group">
-        <button id="copyRespBtn" class="btn btn-ghost btn-xs">Copy</button>
-        <button id="tabBodyBtn" class="tab-btn active">Body</button>
-        <button id="tabHeadersBtn" class="tab-btn">Headers</button>
-        <button id="tabRespTestsBtn" class="tab-btn">Tests <span id="respTestsBadge" class="count-pill"></span></button>
-        <button id="tabReqPreviewBtn" class="tab-btn">Request</button>
+        <button data-code="resp.copy" id="copyRespBtn" class="btn btn-ghost btn-xs">Copy</button>
+        <button data-code="resp.body" id="tabBodyBtn" class="tab-btn active">Body</button>
+        <button data-code="resp.headers" id="tabHeadersBtn" class="tab-btn">Headers</button>
+        <button data-code="resp.tests" id="tabRespTestsBtn" class="tab-btn">Tests <span id="respTestsBadge" class="count-pill"></span></button>
+        <button data-code="resp.request" id="tabReqPreviewBtn" class="tab-btn">Request</button>
       </div>
     </div>
     <pre id="responseBody" class="response-view">Click "Send" (or ⌘↵) to run the request.</pre>

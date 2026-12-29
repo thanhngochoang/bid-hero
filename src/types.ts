@@ -113,10 +113,21 @@ export interface AppSettings {
   drafts_dir: string | null;
   allow_recording?: boolean;
   allow_live_recording?: boolean;
+  allow_agent_control?: boolean;
 }
 
 /** One action of a recording script. Mirrors `Step` in crates/core/src/recording.rs. */
+/** Use a control by its `data-code`. */
+export type AgentStep =
+  | { action: "click"; code: string }
+  | { action: "menu"; code: string }
+  | { action: "type"; code: string; text: string };
+
 export type RecorderStep =
+  | AgentStep
+  | { action: "list" }
+  | { action: "begin_snapshot"; labels: boolean }
+  | { action: "end_snapshot" }
   | { action: "begin" }
   | { action: "end" }
   | { action: "open_request"; file: string; index: number }

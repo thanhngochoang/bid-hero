@@ -30,7 +30,7 @@ fn save_settings(
 ) -> Result<workspace::AppSettings, String> {
     workspace::save_app_settings(&settings).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    recorder::apply_setting(&app, settings.allow_recording);
+    recorder::apply_setting(&app, &settings);
     Ok(settings)
 }
 
@@ -548,10 +548,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 set_macos_app_icon();
-                recorder::apply_setting(
-                    _app.handle(),
-                    workspace::load_app_settings().allow_recording,
-                );
+                recorder::apply_setting(_app.handle(), &workspace::load_app_settings());
             }
             Ok(())
         })

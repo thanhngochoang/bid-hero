@@ -5,6 +5,7 @@ All notable changes to **BidHero** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Agent Control (macOS)**: Every button and field has a short code such as `req.send`. `bid-hero-mcp snapshot` and `bid-hero-mcp ui`, or the `ui_snapshot` and `ui_action` MCP tools, take a picture of the open window, list its controls and layout problems, and use them. Off by default; turn it on in **Settings > Allow agent control**. Deleting, closing workspaces, Git changes, and saving Settings stay with the user. Recording scripts can use the codes with `click`, `menu`, and `type`.
 - **Record the App (macOS)**: The new `record_app` MCP tool, and `bid-hero-mcp record script.json` without an MCP client, play a script in the open BidHero window against a local mock server and save it as an animated WebP. The app captures its own web view, so the Screen Recording permission is not needed. Off by default; turn it on in **Settings > Allow recording**.
 - **Live Hosts While Recording**: A recording script can list `live_hosts` whose requests are really sent; all others still go to the mock server. Needs the new **Settings > Allow live requests while recording**, off by default. The report returns `live_hosts`.
 - **Secrets Masked While Recording**: Values from `http-client.private.env.json` show only their last 4 characters in the recorded window. The request keeps the real value.
@@ -16,6 +17,8 @@ All notable changes to **BidHero** are documented in this file.
 - **Integration Tests**: `crates/core/tests/` covers the JetBrains-compatible parser, response handlers, and an end-to-end Collection Runner run against a local stub server.
 
 ### Fixed
+- **+ New Collection**, **+ New Env**, and **Add to Collection** (cURL import) did nothing in the macOS app. They now ask for the name in a dialog.
+- Saving or moving a request to a new collection whose name was already taken overwrote that collection. BidHero now refuses the name.
 - `⌘/Ctrl + N` did nothing without a workspace, and two quick presses overwrote the first new request. It now also puts the cursor in the URL bar.
 - The mock server answered 404 for routes with a variable in the path (`/users/{{id}}`) when called with a real value.
 - Response handler scripts were sent to the server as part of the request body (GET with a body, invalid JSON on POST).

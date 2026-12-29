@@ -51,7 +51,11 @@ File paths are relative to the workspace. Get the real names first with the `lis
 | `send` | none | Sends the open request and waits for the response |
 | `run_collection` | `file` | Runs every request and shows the results dialog; the next step other than `wait` closes it |
 | `set_theme` | `theme` | `dark`, `midnight`, or `light`, for this recording only |
+| `click`, `menu` | `code` | Clicks or right-clicks a control by its code |
+| `type` | `code`, `text` | Fills a field or picks a list option |
 | `wait` | `ms` | Holds the picture |
+
+Codes for `click`, `menu`, and `type` come from [agent-control.md](agent-control.md). Menus and dialogs opened this way stay open until another kind of step. Anything that writes a file, switches workspace, or changes settings fails.
 
 Each step is followed by a 0.5 s pause. Add a `wait` of 1000-2000 ms wherever the viewer has to read something.
 

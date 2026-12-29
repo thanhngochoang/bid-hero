@@ -12,4 +12,5 @@ pub mod recording;
 pub mod runner;
 pub mod script;
 pub mod tests_engine;
+pub mod ui_control;
 pub mod workspace;
