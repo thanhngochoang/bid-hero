@@ -20,6 +20,9 @@ type Reply = Result<Value, String>;
 pub struct RecordingState {
     #[cfg(target_os = "macos")]
     pub listener: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// Held by whoever drives the window: a recording, or one agent action at a time.
+    #[cfg(target_os = "macos")]
+    pub window: tokio::sync::Mutex<()>,
     busy: Arc<AtomicBool>,
     route: Mutex<Option<RecordingRoute>>,
     next_id: AtomicU64,

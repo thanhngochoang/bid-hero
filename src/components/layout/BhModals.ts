@@ -7,9 +7,11 @@ defineLightElement(
     <div class="modal-card ask-card">
       <div class="modal-header">
         <h3 id="askTitle"></h3>
-        <button id="askCloseBtn" class="icon-btn" type="button" title="Cancel">✕</button>
+        <button data-code="ask.dismiss" id="askCloseBtn" class="icon-btn" type="button" title="Cancel">✕</button>
       </div>
       <p id="askMessage" class="ask-message"></p>
+      <input data-code="ask.text" id="askInput" class="input hidden" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" />
+      <p id="askError" class="ask-error" role="alert"></p>
       <div id="askActions" class="modal-actions"></div>
     </div>
   </div>
@@ -18,12 +20,12 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Import cURL</h3>
-        <button class="icon-btn close-modal" data-modal="curlModal">✕</button>
+        <button data-code="curl.close" class="icon-btn close-modal" data-modal="curlModal">✕</button>
       </div>
-      <textarea id="curlInput" class="modal-textarea" placeholder="Paste curl command here (from Chrome DevTools, Swagger, etc.)..."></textarea>
+      <textarea data-code="curl.text" id="curlInput" class="modal-textarea" placeholder="Paste curl command here (from Chrome DevTools, Swagger, etc.)..."></textarea>
       <div class="modal-actions">
-        <button id="importAsDraftBtn" class="btn btn-secondary">Save to Drafts</button>
-        <button id="importAsCollectionBtn" class="btn btn-primary">Add to Collection</button>
+        <button data-code="curl.to-draft" id="importAsDraftBtn" class="btn btn-secondary">Save to Drafts</button>
+        <button data-code="curl.to-collection" id="importAsCollectionBtn" class="btn btn-primary">Add to Collection</button>
       </div>
     </div>
   </div>
@@ -32,26 +34,26 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Environments</h3>
-        <button class="icon-btn close-modal" data-modal="envModal">✕</button>
+        <button data-code="env.close" class="icon-btn close-modal" data-modal="envModal">✕</button>
       </div>
       <div class="env-toolbar">
         <div class="tab-group">
-          <button id="envSharedBtn" class="tab-btn active">Shared (Git)</button>
-          <button id="envPrivateBtn" class="tab-btn">Private (Local only)</button>
+          <button data-code="env.shared" id="envSharedBtn" class="tab-btn active">Shared (Git)</button>
+          <button data-code="env.private" id="envPrivateBtn" class="tab-btn">Private (Local only)</button>
         </div>
         <div class="env-selector-row">
-          <select id="envNameSelect" class="select"></select>
-          <button id="addEnvProfileBtn" class="btn btn-secondary btn-xs" type="button">+ New Env</button>
-          <button id="delEnvProfileBtn" class="btn btn-ghost btn-xs" type="button" title="Delete environment">✕</button>
+          <select data-code="env.name" id="envNameSelect" class="select"></select>
+          <button data-code="env.new" id="addEnvProfileBtn" class="btn btn-secondary btn-xs" type="button">+ New Env</button>
+          <button data-code="env.delete" id="delEnvProfileBtn" class="btn btn-ghost btn-xs" type="button" title="Delete environment">✕</button>
         </div>
       </div>
       <div class="kv-header">
         <span>Environment Variables</span>
-        <button id="addEnvVarBtn" class="btn btn-ghost btn-xs" type="button">+ Add Variable</button>
+        <button data-code="env.add-var" id="addEnvVarBtn" class="btn btn-ghost btn-xs" type="button">+ Add Variable</button>
       </div>
       <div id="envVarsTable" class="kv-table env-kv-scroll"></div>
       <div class="modal-actions">
-        <button id="saveEnvBtn" class="btn btn-primary">Save</button>
+        <button data-code="env.save" id="saveEnvBtn" class="btn btn-primary">Save</button>
       </div>
     </div>
   </div>
@@ -60,16 +62,16 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Git Workspace Sync</h3>
-        <button class="icon-btn close-modal" data-modal="gitModal">✕</button>
+        <button data-code="git.close" class="icon-btn close-modal" data-modal="gitModal">✕</button>
       </div>
       <div id="gitConfigBox" class="git-config-box"></div>
       <div id="gitChangesList" class="git-changes-list"></div>
-      <input id="gitCommitMsg" class="input" type="text" placeholder="Commit message (e.g. feat: add auth requests)" />
+      <input data-code="git.message" id="gitCommitMsg" class="input" type="text" placeholder="Commit message (e.g. feat: add auth requests)" />
       <div class="modal-actions">
-        <button id="gitRefreshBtn" class="btn btn-ghost">Refresh</button>
-        <button id="gitAbortBtn" class="btn btn-ghost hidden">Abort Merge</button>
-        <button id="gitPullBtn" class="btn btn-secondary">Pull</button>
-        <button id="gitPushBtn" class="btn btn-primary">Commit & Push</button>
+        <button data-code="git.refresh" id="gitRefreshBtn" class="btn btn-ghost">Refresh</button>
+        <button data-code="git.abort" id="gitAbortBtn" class="btn btn-ghost hidden">Abort Merge</button>
+        <button data-code="git.pull" id="gitPullBtn" class="btn btn-secondary">Pull</button>
+        <button data-code="git.push" id="gitPushBtn" class="btn btn-primary">Commit & Push</button>
       </div>
       <pre id="gitActionOut" class="git-action-box hidden"></pre>
     </div>
@@ -79,11 +81,11 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="rawModalTitle">Raw .http File</h3>
-        <button class="icon-btn close-modal" data-modal="rawModal">✕</button>
+        <button data-code="raw.close" class="icon-btn close-modal" data-modal="rawModal">✕</button>
       </div>
       <pre id="rawModalContent" class="git-status-box raw-modal-pre"></pre>
       <div class="modal-actions">
-        <button id="copyRawBtn" class="btn btn-primary">Copy .http</button>
+        <button data-code="raw.copy" id="copyRawBtn" class="btn btn-primary">Copy .http</button>
       </div>
     </div>
   </div>
@@ -92,7 +94,7 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Keyboard Shortcuts</h3>
-        <button class="icon-btn close-modal" data-modal="shortcutsModal">✕</button>
+        <button data-code="help.close" class="icon-btn close-modal" data-modal="shortcutsModal">✕</button>
       </div>
       <div class="shortcuts-grid">
         <div class="shortcut-row"><span>Send Request</span><kbd>⌘ / Ctrl + ↵</kbd></div>
@@ -113,11 +115,11 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Settings</h3>
-        <button class="icon-btn close-modal" data-modal="settingsModal">✕</button>
+        <button data-code="settings.close" class="icon-btn close-modal" data-modal="settingsModal">✕</button>
       </div>
       <div class="field-group">
         <label>Theme</label>
-        <select id="themeSelect" class="select">
+        <select data-code="settings.theme" id="themeSelect" class="select">
           <option value="dark">Dark (Default)</option>
           <option value="midnight">Midnight Blue</option>
           <option value="light">Light</option>
@@ -126,14 +128,14 @@ defineLightElement(
       <div class="field-group">
         <label>Drafts Folder (empty = Workspace root)</label>
         <div class="settings-path-row">
-          <input id="draftsDirInput" class="input" type="text" placeholder="Default (Workspace root)" />
-          <button id="browseDraftsBtn" class="btn btn-secondary" type="button">Browse...</button>
-          <button id="resetDraftsBtn" class="btn btn-ghost" type="button">Reset</button>
+          <input data-code="settings.drafts-dir" id="draftsDirInput" class="input" type="text" placeholder="Default (Workspace root)" />
+          <button data-code="settings.browse-drafts" id="browseDraftsBtn" class="btn btn-secondary" type="button">Browse...</button>
+          <button data-code="settings.reset-drafts" id="resetDraftsBtn" class="btn btn-ghost" type="button">Reset</button>
         </div>
       </div>
       <div class="field-group">
         <label>Workspace Collection Format</label>
-        <select id="workspaceFormatSelect" class="select">
+        <select data-code="settings.format" id="workspaceFormatSelect" class="select">
           <option value="http">.http (Default)</option>
           <option value="bru">.bru (Bruno)</option>
           <option value="json">.json (Postman / JSON)</option>
@@ -143,22 +145,28 @@ defineLightElement(
       </div>
       <div class="field-group">
         <label class="checkbox-row">
-          <input id="localOnlyCheckbox" type="checkbox" />
+          <input data-code="settings.local-only" id="localOnlyCheckbox" type="checkbox" />
           <span>Local-only Workspace (exclude <code>.http</code> & env via <code>.git/info/exclude</code>, no Git tracking)</span>
         </label>
       </div>
       <div id="allowRecordingGroup" class="field-group hidden">
         <label class="checkbox-row">
-          <input id="allowRecordingCheckbox" type="checkbox" />
+          <input data-code="settings.allow-recording" id="allowRecordingCheckbox" type="checkbox" />
           <span>Allow recording (AI agents using <code>bid-hero-mcp</code> can control and record this window against the mock server)</span>
         </label>
         <label class="checkbox-row">
-          <input id="allowLiveRecordingCheckbox" type="checkbox" />
+          <input data-code="settings.allow-live" id="allowLiveRecordingCheckbox" type="checkbox" />
           <span>Allow live requests while recording (a script can send real requests to the hosts it lists; all others stay mocked)</span>
         </label>
       </div>
+      <div id="allowAgentGroup" class="field-group hidden">
+        <label class="checkbox-row">
+          <input data-code="settings.allow-agent" id="allowAgentCheckbox" type="checkbox" />
+          <span>Allow agent control (AI agents using <code>bid-hero-mcp</code> can see this window and use its buttons; Send reaches real servers and Save writes files)</span>
+        </label>
+      </div>
       <div class="modal-actions">
-        <button id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
+        <button data-code="settings.save" id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
       </div>
     </div>
   </div>
@@ -167,12 +175,12 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Import JSON / YAML</h3>
-        <button class="icon-btn close-modal" data-modal="openapiModal">✕</button>
+        <button data-code="import-text.close" class="icon-btn close-modal" data-modal="openapiModal">✕</button>
       </div>
-      <textarea id="openapiInput" class="modal-textarea" placeholder="Paste Postman Collection/Env, Insomnia JSON/YAML, OpenAPI 3.x, or request JSON/YAML here..."></textarea>
+      <textarea data-code="import-text.text" id="openapiInput" class="modal-textarea" placeholder="Paste Postman Collection/Env, Insomnia JSON/YAML, OpenAPI 3.x, or request JSON/YAML here..."></textarea>
       <div class="modal-actions">
-        <button id="browseOpenApiBtn" class="btn btn-secondary" type="button">Load File...</button>
-        <button id="runImportOpenApiBtn" class="btn btn-primary" type="button">Import to Workspace</button>
+        <button data-code="import-text.browse" id="browseOpenApiBtn" class="btn btn-secondary" type="button">Load File...</button>
+        <button data-code="import-text.run" id="runImportOpenApiBtn" class="btn btn-primary" type="button">Import to Workspace</button>
       </div>
     </div>
   </div>
@@ -181,12 +189,12 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Generated API Documentation (Markdown)</h3>
-        <button class="icon-btn close-modal" data-modal="docsModal">✕</button>
+        <button data-code="docs.close" class="icon-btn close-modal" data-modal="docsModal">✕</button>
       </div>
       <pre id="docsContent" class="git-status-box raw-modal-pre"></pre>
       <div class="modal-actions">
-        <button id="copyDocsBtn" class="btn btn-secondary" type="button">Copy Markdown</button>
-        <button id="saveDocsBtn" class="btn btn-primary" type="button">Save API-DOCS.md</button>
+        <button data-code="docs.copy" id="copyDocsBtn" class="btn btn-secondary" type="button">Copy Markdown</button>
+        <button data-code="docs.save" id="saveDocsBtn" class="btn btn-primary" type="button">Save API-DOCS.md</button>
       </div>
     </div>
   </div>
@@ -195,7 +203,7 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="runnerTitle">Collection Runner</h3>
-        <button class="icon-btn close-modal" data-modal="runnerModal">✕</button>
+        <button data-code="runner.close" class="icon-btn close-modal" data-modal="runnerModal">✕</button>
       </div>
       <div id="runnerSummary" class="runner-summary"></div>
       <div id="runnerStepsList" class="git-changes-list"></div>
@@ -206,16 +214,16 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Local Mock Server</h3>
-        <button class="icon-btn close-modal" data-modal="mockModal">✕</button>
+        <button data-code="mock.close" class="icon-btn close-modal" data-modal="mockModal">✕</button>
       </div>
       <div class="env-toolbar">
         <div class="env-selector-row">
           <span id="mockStatusBadge" class="status-pill">Stopped</span>
-          <input id="mockPortInput" class="input input-sm" type="number" value="4567" style="width:90px" />
+          <input data-code="mock.port" id="mockPortInput" class="input input-sm" type="number" value="4567" style="width:90px" />
         </div>
         <div class="env-selector-row">
-          <button id="startMockBtn" class="btn btn-primary btn-xs" type="button">Start Mock</button>
-          <button id="stopMockBtn" class="btn btn-ghost btn-xs hidden" type="button">Stop</button>
+          <button data-code="mock.start" id="startMockBtn" class="btn btn-primary btn-xs" type="button">Start Mock</button>
+          <button data-code="mock.stop" id="stopMockBtn" class="btn btn-ghost btn-xs hidden" type="button">Stop</button>
         </div>
       </div>
       <div id="mockRoutesList" class="git-changes-list"></div>
@@ -226,11 +234,11 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="collectionAuthTitle">Collection Auth</h3>
-        <button class="icon-btn close-modal" data-modal="collectionAuthModal">✕</button>
+        <button data-code="col-auth.close" class="icon-btn close-modal" data-modal="collectionAuthModal">✕</button>
       </div>
       <div class="auth-row">
         <label>Type</label>
-        <select id="colAuthTypeSelect" class="select">
+        <select data-code="col-auth.type" id="colAuthTypeSelect" class="select">
           <option value="none">No Auth</option>
           <option value="bearer">Bearer Token</option>
           <option value="basic">Basic Auth</option>
@@ -242,8 +250,8 @@ defineLightElement(
       </div>
       <div id="colAuthFields" class="auth-fields"></div>
       <div class="modal-actions">
-        <button class="btn btn-ghost close-modal" data-modal="collectionAuthModal">Cancel</button>
-        <button id="saveColAuthBtn" class="btn btn-primary" type="button">Save Collection Auth</button>
+        <button data-code="col-auth.cancel" class="btn btn-ghost close-modal" data-modal="collectionAuthModal">Cancel</button>
+        <button data-code="col-auth.save" id="saveColAuthBtn" class="btn btn-primary" type="button">Save Collection Auth</button>
       </div>
     </div>
   </div>
@@ -252,23 +260,23 @@ defineLightElement(
     <div class="modal-card">
       <div class="modal-header">
         <h3>Save Request to Collection</h3>
-        <button class="icon-btn close-modal" data-modal="saveTargetModal">✕</button>
+        <button data-code="save-as.close" class="icon-btn close-modal" data-modal="saveTargetModal">✕</button>
       </div>
       <div class="field-group">
         <label>Request Name</label>
-        <input id="saveReqNameInput" class="input" type="text" placeholder="e.g. Get Users" />
+        <input data-code="save-as.name" id="saveReqNameInput" class="input" type="text" placeholder="e.g. Get Users" />
       </div>
       <div class="field-group">
         <label>Target Collection</label>
-        <select id="saveTargetSelect" class="select" style="max-width:none;width:100%"></select>
+        <select data-code="save-as.collection" id="saveTargetSelect" class="select" style="max-width:none;width:100%"></select>
       </div>
       <div id="saveNewColGroup" class="field-group hidden">
         <label>New Collection File Name</label>
-        <input id="saveNewColInput" class="input" type="text" placeholder="e.g. users or auth/tokens" />
+        <input data-code="save-as.new-file" id="saveNewColInput" class="input" type="text" placeholder="e.g. users or auth/tokens" />
       </div>
       <div class="modal-actions">
-        <button class="btn btn-ghost close-modal" data-modal="saveTargetModal">Cancel</button>
-        <button id="confirmSaveTargetBtn" class="btn btn-primary" type="button">Save Request</button>
+        <button data-code="save-as.cancel" class="btn btn-ghost close-modal" data-modal="saveTargetModal">Cancel</button>
+        <button data-code="save-as.confirm" id="confirmSaveTargetBtn" class="btn btn-primary" type="button">Save Request</button>
       </div>
     </div>
   </div>

@@ -10,6 +10,8 @@ export function renderKVTable(
 ) {
   const container = $(containerId);
   container.innerHTML = "";
+  // "envVarsTable" -> "env-vars.0.key"
+  const code = containerId.replace(/Table$/, "").replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
   if (rows.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-hint";
@@ -24,6 +26,7 @@ export function renderKVTable(
 
     const kIn = document.createElement("input");
     kIn.className = "kv-input";
+    kIn.dataset.code = `${code}.${idx}.key`;
     kIn.placeholder = keyPlaceholder;
     kIn.value = k;
     kIn.oninput = () => {
@@ -33,6 +36,7 @@ export function renderKVTable(
 
     const vIn = document.createElement("input");
     vIn.className = "kv-input";
+    vIn.dataset.code = `${code}.${idx}.value`;
     vIn.placeholder = valPlaceholder;
     vIn.value = v;
     vIn.oninput = () => {
@@ -42,6 +46,7 @@ export function renderKVTable(
 
     const del = document.createElement("button");
     del.className = "icon-btn";
+    del.dataset.code = `${code}.${idx}.delete`;
     del.textContent = "✕";
     del.onclick = () => {
       rows.splice(idx, 1);

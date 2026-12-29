@@ -15,14 +15,20 @@ use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 use std::{cell::Cell, time::Duration};
 use tokio::sync::oneshot;
 
-const WIDTH: u32 = 1200;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Snapshot the window. `size` fixes the output size once the first frame has set it, so
-/// resizing the window mid-recording letterboxes instead of breaking the animation.
+#[derive(Clone, Copy)]
+pub enum Size {
+    /// This wide, and as high as the window's shape needs.
+    Width(u32),
+    /// Exactly this size, letterboxed. Keeps an animation whole when the window is resized.
+    Exact(u32, u32),
+}
+
+/// Snapshot the window.
 pub async fn snapshot(
     window: &tauri::WebviewWindow,
-    size: Option<(u32, u32)>,
+    size: Size,
 ) -> Result<Frame, String> {
     let (tx, rx) = oneshot::channel();
     window
@@ -66,7 +72,7 @@ pub async fn snapshot(
 }
 
 /// Scale an image to the output size as opaque sRGB RGBA.
-fn to_frame(image: &NSImage, size: Option<(u32, u32)>) -> Result<Frame, String> {
+fn to_frame(image: &NSImage, size: Size) -> Result<Frame, String> {
     // SAFETY: null rect, no context and no hints are all documented as valid.
     let source =
         unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
@@ -78,9 +84,10 @@ fn to_frame(image: &NSImage, size: Option<(u32, u32)>) -> Result<Frame, String> 
     if src_w < 1.0 || src_h < 1.0 {
         return Err("The app window is empty".into());
     }
-    let (width, height) = size.unwrap_or_else(|| {
-        (WIDTH, (f64::from(WIDTH) * src_h / src_w).round().max(1.0) as u32)
-    });
+    let (width, height) = match size {
+        Size::Width(w) => (w, (f64::from(w) * src_h / src_w).round().max(1.0) as u32),
+        Size::Exact(w, h) => (w, h),
+    };
     let (out_w, out_h) = (f64::from(width), f64::from(height));
     let scale = (out_w / src_w).min(out_h / src_h);
     let fitted = CGSize { width: src_w * scale, height: src_h * scale };

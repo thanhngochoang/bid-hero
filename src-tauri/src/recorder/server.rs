@@ -1,8 +1,13 @@
-//! The local socket. It exists only while "Allow recording" is on.
+//! The local socket. It exists only while "Allow recording" or "Allow agent control" is on.
 
-use super::session;
+use super::{agent, session};
 use crate::recording_state::RecordingState;
-use http_client_core::recording::{socket_path, RecordReport, RecordRequest};
+use http_client_core::{
+    recording::{socket_path, RecordRequest},
+    ui_control::UiAction,
+    workspace::AppSettings,
+};
+use serde_json::Value;
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -12,8 +17,9 @@ use tokio::{
 
 const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 
-/// Start or stop listening to match the user's setting.
-pub fn apply_setting(app: &AppHandle, enabled: bool) {
+/// Start or stop listening to match the user's settings. Each request checks its own setting again.
+pub fn apply_setting(app: &AppHandle, settings: &AppSettings) {
+    let enabled = settings.allow_recording || settings.allow_agent_control;
     let state = app.state::<RecordingState>();
     let mut listener = state.listener.lock().unwrap();
     match (enabled, listener.is_some()) {
@@ -67,7 +73,7 @@ async fn serve(app: &AppHandle, stream: UnixStream) {
     let mut reader = BufReader::new(read.take(MAX_SCRIPT_BYTES));
     let result = match reader.read_line(&mut line).await {
         Ok(0) => return,
-        Ok(_) => record(app, &line).await,
+        Ok(_) => answer(app, &line).await,
         Err(e) => Err(e.to_string()),
     };
     let reply = match result {
@@ -77,6 +83,10 @@ async fn serve(app: &AppHandle, stream: UnixStream) {
     let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
 }
 
-async fn record(app: &AppHandle, line: &str) -> Result<RecordReport, String> {
-    session::record(app, RecordRequest::from_json(line)?).await
+async fn answer(app: &AppHandle, line: &str) -> Result<Value, String> {
+    if let Some(action) = UiAction::from_line(line)? {
+        return agent::act(app, &action).await;
+    }
+    let report = session::record(app, RecordRequest::from_json(line)?).await?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }

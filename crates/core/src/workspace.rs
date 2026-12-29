@@ -67,6 +67,9 @@ pub struct AppSettings {
     /// Let a recording send real requests to the hosts its script lists in `live_hosts`.
     #[serde(default)]
     pub allow_live_recording: bool,
+    /// Let local tools (`bid-hero-mcp`) see the app window and use its buttons.
+    #[serde(default)]
+    pub allow_agent_control: bool,
 }
 
 impl Default for AppSettings {
@@ -76,6 +79,7 @@ impl Default for AppSettings {
             drafts_dir: None,
             allow_recording: false,
             allow_live_recording: false,
+            allow_agent_control: false,
         }
     }
 }

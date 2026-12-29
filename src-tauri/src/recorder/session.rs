@@ -1,7 +1,7 @@
 //! One recording: mock server up, steps played in the UI, window captured, file written.
 
 use super::{
-    capture,
+    capture::{self, Size},
     clip::{ClipWriter, Frame},
 };
 use crate::recording_state::{Busy, RecordingState};
@@ -28,6 +28,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(35);
 const INTRO: Duration = Duration::from_millis(500);
 const AFTER_STEP: Duration = Duration::from_millis(500);
 const OUTRO: Duration = Duration::from_millis(1000);
+const FRAME_WIDTH: u32 = 1200;
 /// Raw frames waiting for the encoder; capture slows down rather than queueing more.
 const FRAME_QUEUE: usize = 3;
 
@@ -38,10 +39,15 @@ enum Shot {
 }
 
 pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport, String> {
-    req.require_live_allowed(load_app_settings().allow_live_recording)?;
+    let settings = load_app_settings();
+    if !settings.allow_recording {
+        return Err("Turn on Settings > Allow recording in BidHero".into());
+    }
+    req.require_live_allowed(settings.allow_live_recording)?;
     let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
     let output = resolve_output_path(req.output_path.as_deref(), &downloads)?;
     let state = app.state::<RecordingState>();
+    let _window = state.window.try_lock().map_err(|_| "BidHero is busy with another recording or agent action")?;
     let _busy: Busy = state.try_begin()?;
     let window = app
         .get_webview_window("main")
@@ -159,14 +165,14 @@ async fn capture_loop(
     stop: watch::Receiver<bool>,
     shots: mpsc::Sender<Shot>,
 ) -> Result<u64, String> {
-    let mut size = None;
+    let mut size = Size::Width(FRAME_WIDTH);
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !*stop.borrow() {
         ticks.tick().await;
         let at = started.elapsed().as_millis() as i32;
         let frame = capture::snapshot(&window, size).await?;
-        size = Some((frame.width, frame.height));
+        size = Size::Exact(frame.width, frame.height);
         if shots.send(Shot::Frame(frame, at)).await.is_err() {
             break; // The encoder failed and reports why.
         }

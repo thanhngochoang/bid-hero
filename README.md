@@ -181,9 +181,21 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 }
 ```
 
-> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`) and `record_app`.
+> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`), `record_app`, and `ui_action`.
 
-**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`, `record_app`.
+**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`, `record_app`, `ui_snapshot`, `ui_action`.
+
+### See and Use the App (macOS)
+
+Every button and field has a short code, such as `req.send`. An AI agent can take a picture of the open window, get a list of the controls with layout problems (covered, cut off, or overflowing), and use them:
+
+```bash
+bid-hero-mcp snapshot --out ui.png --labels
+bid-hero-mcp ui click req.send
+bid-hero-mcp ui type req.url "https://api.example.com/users"
+```
+
+Turn on **Settings > Allow agent control** first (off by default). Outside a recording this is the real app: Send reaches the real server and Save writes the file. Deleting, closing a workspace, Git changes, and saving Settings are left to you. See [docs/agent-control.md](docs/agent-control.md).
 
 ### Record the App (macOS)
 

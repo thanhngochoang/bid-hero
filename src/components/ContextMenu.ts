@@ -15,9 +15,10 @@ export function showContextMenu(x: number, y: number, items: HTMLElement[]) {
   menu.classList.remove("hidden");
 }
 
-export function makeCtxBtn(label: string, onClick: () => void, danger = false): HTMLButtonElement {
+export function makeCtxBtn(code: string, label: string, onClick: () => void, danger = false): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
+  btn.dataset.code = `menu.${code}`;
   btn.className = danger ? "ctx-item ctx-danger" : "ctx-item";
   btn.textContent = label;
   btn.addEventListener("click", (e) => {
