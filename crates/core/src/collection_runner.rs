@@ -1,6 +1,6 @@
 use crate::{
     http_file::parse_http_file,
-    runner::{execute_request_in, execute_request_mocked, RequestContext},
+    runner::{execute_request_in, execute_request_recorded, RecordingRoute, RequestContext},
     tests_engine::AssertionOutcome,
 };
 use serde::{Deserialize, Serialize};
@@ -41,21 +41,21 @@ pub async fn run_collection_file(
     run(workspace_root, rel_file, active_env, None).await
 }
 
-/// Like [`run_collection_file`], but every request goes to the mock server at `mock_origin`.
-pub async fn run_collection_file_mocked(
+/// Like [`run_collection_file`], but requests go where `route` sends them.
+pub async fn run_collection_file_recorded(
     workspace_root: &Path,
     rel_file: &str,
     active_env: Option<&str>,
-    mock_origin: &str,
+    route: &RecordingRoute,
 ) -> Result<CollectionRunReport, String> {
-    run(workspace_root, rel_file, active_env, Some(mock_origin)).await
+    run(workspace_root, rel_file, active_env, Some(route)).await
 }
 
 async fn run(
     workspace_root: &Path,
     rel_file: &str,
     active_env: Option<&str>,
-    mock_origin: Option<&str>,
+    route: Option<&RecordingRoute>,
 ) -> Result<CollectionRunReport, String> {
     let full = workspace_root.join(rel_file);
     let raw = fs::read_to_string(&full).map_err(|e| format!("Failed to read {rel_file}: {e}"))?;
@@ -76,8 +76,8 @@ async fn run(
             globals: &chained_vars,
         };
         let (vars, auth) = (&parsed.file_vars, &parsed.collection_auth);
-        let outcome = match mock_origin {
-            Some(origin) => execute_request_mocked(&ctx, vars, auth, req, origin).await,
+        let outcome = match route {
+            Some(route) => execute_request_recorded(&ctx, vars, auth, req, route).await,
             None => execute_request_in(&ctx, vars, auth, req).await,
         };
         match outcome {

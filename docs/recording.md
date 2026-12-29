@@ -1,6 +1,6 @@
 # Recording BidHero: guide for AI agents
 
-Record the running BidHero window as an animated WebP by playing a script of actions. macOS only. No Screen Recording permission is needed, and requests go to a local mock server, never to real hosts.
+Record the running BidHero window as an animated WebP by playing a script of actions. macOS only. No Screen Recording permission is needed, and requests go to a local mock server, never to real hosts unless the script lists them in `live_hosts`.
 
 ## Before you start
 
@@ -57,11 +57,41 @@ Each step is followed by a 0.5 s pause. Add a `wait` of 1000-2000 ms wherever th
 
 Limits: 60 seconds, 100 steps. The mock answers with the body saved in the `.http` file, or a small JSON stub if there is none, so `set_body` does not change the response.
 
+## Show real responses
+
+By default nothing leaves the machine. To record what a real server answers, add its host to the script:
+
+```json
+{
+  "live_hosts": ["api.example.com"],
+  "steps": [
+    { "action": "open_request", "file": "users.http", "index": 0 },
+    { "action": "send" },
+    { "action": "wait", "ms": 1500 }
+  ]
+}
+```
+
+- Needs **Settings > Allow live requests while recording** as well as **Allow recording**. Ask the user to turn it on; do not edit the settings file for them.
+- Requests to these hosts are real: a `POST`, `PUT`, or `DELETE` changes real data, and `run_collection` sends every request in the file. Ask the user before recording against a real host.
+- The host must match exactly; upper and lower case are the same. `example.com` does not cover `api.example.com`. Give plain names only: no scheme, port, path, or `*`. A listed host is live on every port.
+- All other hosts still go to the mock. So does a URL whose variables have no value.
+- Redirects are not followed: the 3xx response is shown.
+- OAuth2 token fetches and WebSocket, SSE, MQTT, and gRPC requests stay blocked, also for these hosts.
+
+## Secrets on screen
+
+While recording, every value from the workspace's `http-client.private.env.json` files shows only its last 4 characters (`••••7d1e`), or only dots if it has 4 or fewer. This covers the whole window: request preview, tooltips, fields, and responses, including URL-encoded, JSON-escaped, and Basic auth forms. The request itself is sent with the real value.
+
+**Not** masked: secrets typed straight into a `.http` file or the shared `http-client.env.json`, tokens a server returns, and a private value the server sends back in another form, such as a hash.
+
 ## Check the result
 
 The command prints a JSON report and exits with 0 (recorded), 1 (failed or incomplete), or 2 (wrong arguments). Check `completed`: when a step fails, the file still exists but holds only the part up to that step, and `steps` has the error.
 
-Look at the file before handing it over. It shows whatever was on screen, including the workspace name, the Git user, and any values in headers or variables.
+`live_hosts` in the report lists the hosts that were allowed to answer for real. If it is empty, everything in the recording is mocked: do not present it as proof of what a server does. If it is not, requests to other hosts were still mocked.
+
+Look at the file before handing it over. It shows whatever was on screen, including the workspace name, the Git user, and any secret that is not masked (see above).
 
 ## Errors
 
@@ -72,6 +102,9 @@ Look at the file before handing it over. It shows whatever was on screen, includ
 | `Open a workspace in BidHero before recording` | Ask the user to select a workspace |
 | `Close the open dialog in BidHero before recording` | Ask the user to close it |
 | `BidHero is already recording` | Wait for the other recording to finish |
+| `This script sends real requests to ...` | Ask the user to turn on Allow live requests while recording, or remove `live_hosts` |
+| `Invalid live_hosts entry '...'` | Give the host name only, such as `api.example.com` |
+| `Cannot read the private values in ...` | That file is not valid JSON, so its values could not be masked. Ask the user to fix it |
 | `... already exists` | Pick another file name; files are never overwritten |
 | `No collection '...' in the open workspace` | Check the path and which workspace is open |
 | `Only HTTP and GraphQL requests can run while recording` | Leave out WebSocket, SSE, MQTT, and gRPC requests |

@@ -64,6 +64,9 @@ pub struct AppSettings {
     /// Let local tools (`bid-hero-mcp`) record the app window. Off unless the user turns it on.
     #[serde(default)]
     pub allow_recording: bool,
+    /// Let a recording send real requests to the hosts its script lists in `live_hosts`.
+    #[serde(default)]
+    pub allow_live_recording: bool,
 }
 
 impl Default for AppSettings {
@@ -72,6 +75,7 @@ impl Default for AppSettings {
             theme: "dark".to_string(),
             drafts_dir: None,
             allow_recording: false,
+            allow_live_recording: false,
         }
     }
 }
@@ -302,6 +306,11 @@ fn matches_workspace_format(name_str: &str, format: WorkspaceFormat) -> bool {
     }
 }
 
+/// Folders that never hold collections or environments.
+pub(crate) fn is_skipped_dir(name: &str) -> bool {
+    name == "node_modules" || name == "target" || name.starts_with('.')
+}
+
 fn collect_files(
     root: &Path,
     dir: &Path,
@@ -320,7 +329,7 @@ fn collect_files(
         let name_str = name.to_string_lossy();
 
         if ft.is_dir() {
-            if name_str == ".git" || name_str == "node_modules" || name_str == "target" || name_str.starts_with('.') {
+            if is_skipped_dir(&name_str) {
                 continue;
             }
             let _ = collect_files(root, &path, format, out);

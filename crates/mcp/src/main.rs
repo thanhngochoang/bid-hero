@@ -246,7 +246,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "record_app",
-            "description": "Record the running BidHero window as an animated WebP while it plays a script. Requests go to a local mock server, never to real hosts. Needs the macOS app open with Settings > Allow recording turned on. Records the workspace that is open in the app, for at most 60 seconds.",
+            "description": "Record the running BidHero window as an animated WebP while it plays a script. Requests go to a local mock server, except to hosts listed in live_hosts. Needs the macOS app open with Settings > Allow recording turned on. Records the workspace that is open in the app, for at most 60 seconds.",
             "inputSchema": {
                 "type": "object",
                 "required": ["steps"],
@@ -270,6 +270,11 @@ fn tool_definitions() -> Value {
                                 "ms": { "type": "integer" }
                             }
                         }
+                    },
+                    "live_hosts": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Hosts whose requests are really sent, e.g. [\"api.example.com\"]; all others are mocked. Exact host names only: no scheme, port, path or wildcard. Needs Settings > Allow live requests while recording. Real requests can change real data, so ask the user first."
                     },
                     "output_path": { "type": "string", "description": "Absolute path of a new .webp file (default: a timestamped file in Downloads)." },
                     "fps": { "type": "integer", "minimum": 1, "maximum": recording::MAX_FPS, "description": "Frames per second (default 8)." }
@@ -518,6 +523,7 @@ mod tests {
         let defs = tool_definitions();
         let tool = defs.as_array().unwrap().iter().find(|t| t["name"] == "record_app").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["steps"]));
+        assert_eq!(tool["inputSchema"]["properties"]["live_hosts"]["type"], "array");
 
         let ro = ServerConfig { default_workspace: None, read_only: true };
         let (is_error, text) = call("record_app", json!({ "steps": [{ "action": "send" }] }), &ro).await;
@@ -529,6 +535,10 @@ mod tests {
         let cfg = ServerConfig::default();
         let (is_error, text) = call("record_app", json!({ "steps": [{ "action": "eval_js" }] }), &cfg).await;
         assert!(is_error && text.contains("eval_js"), "{text}");
+
+        let script = json!({ "steps": [{ "action": "send" }], "live_hosts": ["*.example.com"] });
+        let (is_error, text) = call("record_app", script, &cfg).await;
+        assert!(is_error && text.contains("*.example.com"), "{text}");
     }
 
     #[tokio::test]

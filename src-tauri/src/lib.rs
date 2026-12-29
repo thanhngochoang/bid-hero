@@ -45,6 +45,12 @@ fn recorder_reply(
     state.answer(id, error.map_or(Ok(value.unwrap_or_default()), Err));
 }
 
+/// The values the page must mask while it is being recorded.
+#[tauri::command]
+fn get_private_values(workspace_path: String) -> Result<Vec<String>, String> {
+    env::private_values(&PathBuf::from(workspace_path))
+}
+
 fn refuse_while_recording(state: &RecordingState) -> Result<(), String> {
     if state.is_recording() {
         return Err("Fetching a token is blocked while recording".into());
@@ -223,8 +229,8 @@ async fn execute_http_request(
         globals: &globals,
     };
     let (vars, auth) = (&parsed.file_vars, &parsed.collection_auth);
-    match recording.request_target()? {
-        Some(origin) => runner::execute_request_mocked(&ctx, vars, auth, req, &origin).await,
+    match recording.request_route()? {
+        Some(route) => runner::execute_request_recorded(&ctx, vars, auth, req, &route).await,
         None => runner::execute_request_in(&ctx, vars, auth, req).await,
     }
 }
@@ -455,9 +461,9 @@ async fn run_collection(
     active_env: Option<String>,
 ) -> Result<collection_runner::CollectionRunReport, String> {
     let (root, env) = (PathBuf::from(workspace_path), active_env.as_deref());
-    match recording.request_target()? {
-        Some(origin) => {
-            collection_runner::run_collection_file_mocked(&root, &rel_file, env, &origin).await
+    match recording.request_route()? {
+        Some(route) => {
+            collection_runner::run_collection_file_recorded(&root, &rel_file, env, &route).await
         }
         None => collection_runner::run_collection_file(&root, &rel_file, env).await,
     }
@@ -553,6 +559,7 @@ pub fn run() {
             get_settings,
             save_settings,
             recorder_reply,
+            get_private_values,
             get_workspaces,
             pick_folder,
             pick_file,

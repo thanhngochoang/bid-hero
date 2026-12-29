@@ -41,6 +41,15 @@ pub struct RequestContext<'a> {
     pub globals: &'a HashMap<String, String>,
 }
 
+/// Where requests go while the app is being recorded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingRoute {
+    /// The local mock server, e.g. `http://127.0.0.1:4567`.
+    pub mock_origin: String,
+    /// Exact host names whose requests are really sent. Everything else goes to the mock.
+    pub live_hosts: Vec<String>,
+}
+
 /// Merge collection-level auth headers into a request when `req.inherit_auth` is enabled.
 pub fn resolve_effective_headers(
     req: &ParsedRequest,
@@ -104,7 +113,7 @@ async fn execute(
     file_vars: &HashMap<String, String>,
     collection_auth: &[(String, String)],
     req: &ParsedRequest,
-    mock_origin: Option<&str>,
+    route: Option<&RecordingRoute>,
 ) -> Result<ExecutionResult, String> {
     let envs = match (ctx.workspace_root, ctx.file_path) {
         (Some(root), Some(file)) => load_environments_for_file(root, file),
@@ -115,9 +124,9 @@ async fn execute(
     scoped_vars.extend(ctx.globals.iter().map(|(k, v)| (k.clone(), v.clone())));
     let vars = resolve_var_map(&envs, ctx.active_env, &scoped_vars);
 
-    let url = match mock_origin {
-        Some(origin) => mock_url(&req.url, &vars, origin),
-        None => interpolate(&req.url, &vars),
+    let (url, delivery) = match route {
+        Some(route) => route.resolve(&req.url, &vars),
+        None => (interpolate(&req.url, &vars), Delivery::Normal),
     };
     let effective_headers = resolve_effective_headers(req, collection_auth);
     let headers: Vec<(String, String)> = effective_headers
@@ -126,7 +135,7 @@ async fn execute(
         .collect();
     let body = req.body.as_ref().map(|b| interpolate(b, &vars));
 
-    if mock_origin.is_some() {
+    if route.is_some() {
         if !matches!(req.protocol, RequestProtocol::Http | RequestProtocol::GraphQL) {
             return Err("Only HTTP and GraphQL requests can run while recording".into());
         }
@@ -147,8 +156,7 @@ async fn execute(
         RequestProtocol::Mqtt => run_mqtt(&url, body.as_deref()).await,
         RequestProtocol::Grpc => run_grpc(&url, &headers, body.as_deref()).await,
         RequestProtocol::Http | RequestProtocol::GraphQL => {
-            let direct = mock_origin.is_some();
-            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol, direct).await
+            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol, delivery).await
         }
     }?;
 
@@ -166,17 +174,47 @@ async fn execute(
     Ok(result)
 }
 
-/// Like [`execute_request_in`], but the request goes to the mock server at `mock_origin`
-/// (e.g. `http://127.0.0.1:4567`) and never to its real host. Requests the mock cannot stand
-/// in for are refused.
-pub async fn execute_request_mocked(
+/// Like [`execute_request_in`], but for a recording: the request goes to the mock server unless
+/// `route` lists its host as live, and redirects are not followed. Requests that could reach
+/// anything else are refused.
+pub async fn execute_request_recorded(
     ctx: &RequestContext<'_>,
     file_vars: &HashMap<String, String>,
     collection_auth: &[(String, String)],
     req: &ParsedRequest,
-    mock_origin: &str,
+    route: &RecordingRoute,
 ) -> Result<ExecutionResult, String> {
-    execute(ctx, file_vars, collection_auth, req, Some(mock_origin)).await
+    execute(ctx, file_vars, collection_auth, req, Some(route)).await
+}
+
+impl RecordingRoute {
+    /// The URL to request, and how.
+    fn resolve(&self, raw_url: &str, vars: &HashMap<String, String>) -> (String, Delivery) {
+        let real = interpolate(raw_url, vars);
+        // Compare the host the HTTP client will connect to, not the text of the URL.
+        let is_live = reqwest::Url::parse(&real).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url
+                    .host_str()
+                    .is_some_and(|host| self.live_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)))
+        });
+        if is_live {
+            (real, Delivery::Live)
+        } else {
+            (mock_url(raw_url, vars, &self.mock_origin), Delivery::Mock)
+        }
+    }
+}
+
+/// How `run_http` sends a request.
+#[derive(Clone, Copy, PartialEq)]
+enum Delivery {
+    /// Outside a recording.
+    Normal,
+    /// To a live host during a recording: no redirects, which could lead to another host.
+    Live,
+    /// To the local mock server: no redirects and no proxy.
+    Mock,
 }
 
 /// The mock-server URL for a request. Built from the raw URL, as the mock's routes are, so a
@@ -193,13 +231,16 @@ async fn run_http(
     headers: &[(String, String)],
     body: Option<&str>,
     protocol: &RequestProtocol,
-    direct: bool,
+    delivery: Delivery,
 ) -> Result<ExecutionResult, String> {
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|e| format!("Invalid HTTP method '{method_str}': {e}"))?;
 
     let mut client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
-    if direct {
+    if delivery != Delivery::Normal {
+        client = client.redirect(reqwest::redirect::Policy::none());
+    }
+    if delivery == Delivery::Mock {
         // A mocked request must not leave the machine through a configured proxy.
         client = client.no_proxy();
     }

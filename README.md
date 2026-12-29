@@ -11,6 +11,10 @@
 
 **BidHero** is a lightweight, offline-first, cross-platform **API client** built with **Rust** and **Tauri v2**. Designed as a fast, Git-friendly **alternative to Postman, Insomnia, and Bruno**, BidHero stores collections natively as standard **`.http` files** with zero cloud lock-in—supporting **REST, GraphQL, gRPC, WebSocket, SSE, and MQTT**, plus **cURL import**, **OpenAPI**, **OAuth 2.0 / Digest / AWS SigV4**, **Collection Runner**, and a built-in **Mock Server** on macOS, Windows, and Linux.
 
+**[Website](https://thanhngochoang.github.io/bid-hero/)** · **[Download](https://github.com/thanhngochoang/bid-hero/releases/latest)** · **[Changelog](CHANGELOG.md)**
+
+[![BidHero sending requests and running a collection](site/demo.webp)](https://thanhngochoang.github.io/bid-hero/)
+
 ---
 
 ## Screenshots
@@ -183,7 +187,7 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 
 ### Record the App (macOS)
 
-`record_app` plays a script in the open BidHero window and saves it as an animated **WebP**. The app captures its own web view, so macOS does **not** need the Screen Recording permission. While recording, requests go to a local mock server built from your collections, never to the real hosts.
+`record_app` plays a script in the open BidHero window and saves it as an animated **WebP**. The app captures its own web view, so macOS does **not** need the Screen Recording permission. While recording, requests go to a local mock server built from your collections, never to the real hosts unless you allow them (see [Live hosts](#live-hosts)).
 
 For AI agents, [docs/recording.md](docs/recording.md) is a step-by-step guide with the error messages explained.
 
@@ -221,6 +225,21 @@ bid-hero-mcp record script.json --out demo.webp
 - Your mouse and keyboard are ignored in the window while it records, and it returns to its previous state afterwards.
 - The title bar, system dialogs, and the mouse pointer are not captured. Whatever is on screen is, so check the file before sharing it.
 - WebSocket, SSE, MQTT, and gRPC requests and OAuth2 token fetches are refused while recording.
+- Redirects are not followed; the 3xx response is shown instead.
+- Values from `http-client.private.env.json` show only their last 4 characters while recording (`••••7d1e`). The request still sends the real value.
+
+#### Live hosts
+
+To show what a real server answers, list its host in the script and turn on **Settings > Allow live requests while recording** (off by default, separate from **Allow recording**):
+
+```json
+{
+  "live_hosts": ["api.example.com"],
+  "steps": [{ "action": "open_request", "file": "users.http", "index": 0 }, { "action": "send" }]
+}
+```
+
+Requests to exactly those hosts are really sent, so a `POST` or `DELETE` changes real data; all others still go to the mock. Use plain host names: no scheme, port, path, or wildcard. The report lists `live_hosts`, which is empty when everything was mocked.
 
 ---
 
@@ -231,6 +250,10 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
 - **Linux (`ubuntu-22.04`)**: `.deb`
+
+### Website
+
+The [website](https://thanhngochoang.github.io/bid-hero/) is the static page in [`site/`](site/). [`pages.yml`](.github/workflows/pages.yml) publishes it to GitHub Pages when `site/` changes on `main`.
 
 ---
 
