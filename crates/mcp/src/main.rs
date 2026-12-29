@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+mod cli;
 mod record_cli;
 mod ui_cli;
 
@@ -16,8 +17,8 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    pub fn from_args_and_env() -> Self {
-        let mut cfg = Self {
+    fn from_env() -> Self {
+        Self {
             default_workspace: std::env::var("BIDHERO_WORKSPACE")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
@@ -26,33 +27,38 @@ impl ServerConfig {
                 std::env::var("BIDHERO_READ_ONLY").as_deref(),
                 Ok("1" | "true" | "TRUE")
             ),
-        };
-        let mut args = std::env::args().skip(1);
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--workspace" => {
-                    if let Some(p) = args.next() {
-                        cfg.default_workspace = Some(PathBuf::from(p));
-                    }
-                }
-                "--read-only" => cfg.read_only = true,
-                _ => {}
-            }
         }
-        cfg
+    }
+
+    /// Apply the server options at the start of `args` and return the rest, which begins with
+    /// the command if there is one.
+    fn take_options<'a>(&mut self, mut args: &'a [String]) -> &'a [String] {
+        loop {
+            args = match args {
+                [flag, dir, rest @ ..] if flag == "--workspace" => {
+                    self.default_workspace = Some(PathBuf::from(dir));
+                    rest
+                }
+                [flag, rest @ ..] if flag == "--read-only" => {
+                    self.read_only = true;
+                    rest
+                }
+                // MCP clients may pass options this version does not know.
+                [flag, rest @ ..] if flag.starts_with("--") && flag != "--help" => rest,
+                _ => return args,
+            };
+        }
     }
 }
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "record") {
-        std::process::exit(record_cli::run(&args[1..]).await);
+    let mut cfg = ServerConfig::from_env();
+    let command = cfg.take_options(&args);
+    if let Some(name) = command.first() {
+        std::process::exit(run_command(name, command, cfg).await);
     }
-    if args.first().is_some_and(|a| a == "ui" || a == "snapshot") {
-        std::process::exit(ui_cli::run(&args).await);
-    }
-    let cfg = ServerConfig::from_args_and_env();
     let stdin = BufReader::new(tokio::io::stdin());
     let mut lines = stdin.lines();
     let mut stdout = tokio::io::stdout();
@@ -70,6 +76,23 @@ async fn main() {
             }
             let _ = stdout.flush().await;
         }
+    }
+}
+
+async fn run_command(name: &str, args: &[String], cfg: ServerConfig) -> i32 {
+    let uses_app = name == "record" || (name == "ui" && args.get(1).is_some_and(|a| a != "list"));
+    if uses_app && cfg.read_only {
+        eprintln!("'{name}' is disabled in --read-only mode");
+        return 1;
+    }
+    match name {
+        "help" | "--help" | "-h" => {
+            println!("{}", cli::USAGE);
+            0
+        }
+        "record" => record_cli::run(&args[1..]).await,
+        "ui" | "snapshot" => ui_cli::run(args).await,
+        _ => cli::run(args, cfg).await,
     }
 }
 
@@ -329,6 +352,15 @@ fn resolve_rel_path(ws: &Path, rel: &str) -> PathBuf {
     }
 }
 
+fn read_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+}
+
+/// The drafts folder chosen in Settings, if any.
+fn drafts_dir() -> Option<PathBuf> {
+    workspace::load_app_settings().drafts_dir.map(PathBuf::from)
+}
+
 fn require_writable(cfg: &ServerConfig, tool: &str) -> Result<(), String> {
     if cfg.read_only {
         Err(format!("Tool '{tool}' is disabled in --read-only mode"))
@@ -345,9 +377,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
         }
         "list_collections" => {
             let ws = resolve_workspace(args, cfg)?;
-            let settings = workspace::load_app_settings();
-            let drafts_dir = settings.drafts_dir.map(PathBuf::from);
-            let tree = workspace::get_workspace_tree(&ws, drafts_dir.as_deref())
+            let tree = workspace::get_workspace_tree(&ws, drafts_dir().as_deref())
                 .map_err(|e| e.to_string())?;
             serde_json::to_string_pretty(&tree).map_err(|e| e.to_string())
         }
@@ -357,8 +387,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                 .get("rel_file")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required argument: rel_file")?;
-            let content =
-                fs::read_to_string(resolve_rel_path(&ws, rel)).map_err(|e| e.to_string())?;
+            let content = read_file(&resolve_rel_path(&ws, rel))?;
             let parsed = http_file::parse_http_file(&content);
             serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())
         }
@@ -384,7 +413,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                     .and_then(|v| v.as_str())
                     .ok_or("Provide either rel_file or http_content")?;
                 let full = resolve_rel_path(ws_path, rel);
-                let raw = fs::read_to_string(&full).map_err(|e| e.to_string())?;
+                let raw = read_file(&full)?;
                 file_path = Some(full);
                 raw
             };
@@ -430,9 +459,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                 .get("content")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing required argument: content")?;
-            let settings = workspace::load_app_settings();
-            let drafts_dir = settings.drafts_dir.map(PathBuf::from);
-            let path = workspace::save_draft(&ws, drafts_dir.as_deref(), draft_name, content)
+            let path = workspace::save_draft(&ws, drafts_dir().as_deref(), draft_name, content)
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "saved_draft": path.to_string_lossy() }).to_string())
         }
@@ -445,7 +472,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
             if let Some(draft_name) = args.get("save_as_draft").and_then(|v| v.as_str()) {
                 require_writable(cfg, name)?;
                 let ws = resolve_workspace(args, cfg)?;
-                let path = workspace::save_draft(&ws, None, draft_name, &http_text)
+                let path = workspace::save_draft(&ws, drafts_dir().as_deref(), draft_name, &http_text)
                     .map_err(|e| e.to_string())?;
                 return Ok(json!({ "http": http_text, "saved_draft": path.to_string_lossy() }).to_string());
             }
@@ -453,7 +480,11 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
                 require_writable(cfg, name)?;
                 let ws = resolve_workspace(args, cfg)?;
                 let target_path = resolve_rel_path(&ws, target_col);
-                let mut existing = fs::read_to_string(&target_path).unwrap_or_default();
+                let mut existing = if target_path.exists() {
+                    read_file(&target_path)?
+                } else {
+                    String::new()
+                };
                 if !existing.is_empty() && !existing.ends_with('\n') {
                     existing.push('\n');
                 }

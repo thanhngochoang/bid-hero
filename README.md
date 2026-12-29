@@ -116,7 +116,7 @@ your-api-project/
 ```text
 bid-hero/
 ├── crates/core/        # Rust core engine (.http parser/writer, curl, OpenAPI, auth, runner, mock server, git, .bid bundle)
-├── crates/mcp/         # Model Context Protocol (MCP) stdio server for AI agents (bid-hero-mcp)
+├── crates/mcp/         # MCP stdio server and command line for AI agents (bid-hero-mcp)
 ├── src-tauri/          # Tauri v2 desktop shell, native dialogs (rfd), IPC commands
 ├── src/                # TypeScript + Vite frontend & CSS theme system
 └── .github/workflows/  # Cross-platform CI release workflow
@@ -158,7 +158,7 @@ npm run tauri build
 
 ---
 
-## MCP Server for AI Agents
+## MCP Server and Command Line for AI Agents
 
 BidHero includes **`bid-hero-mcp`** (`crates/mcp`), a lightweight **stdio MCP server** so AI coding agents (Claude Code, Cursor, Antigravity, Codex, etc.) can inspect `.http` collections, run API requests/collections against local environments without exposing `http-client.private.env.json` secrets, and create `.http.tmp` drafts.
 
@@ -184,6 +184,19 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 > Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`), `record_app`, and `ui_action`.
 
 **Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`, `record_app`, `ui_snapshot`, `ui_action`.
+
+### Command Line (Without MCP)
+
+Every tool is also a shell command, for agents or machines where MCP servers are not allowed:
+
+```bash
+cargo install --path crates/mcp
+bid-hero-mcp list
+bid-hero-mcp run users.http --index 0 --env dev
+bid-hero-mcp run users.http --all --env dev
+```
+
+`run` really sends the requests. See [docs/cli.md](docs/cli.md) for all commands and a snippet for your `CLAUDE.md`.
 
 ### See and Use the App (macOS)
 
