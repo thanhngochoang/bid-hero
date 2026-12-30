@@ -184,13 +184,14 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # Compiled code differs between platforms, so each one keeps its own. CARGO_HOME must stay
-      # outside the workspace: this action takes crates inside it for our own code and drops them.
+      # Compiled code differs between platforms, so each one has its own, usually made before the
+      # release by compile-crates.yml. CARGO_HOME must stay outside the workspace: this action
+      # takes crates inside it for our own code and drops them.
       - name: Compiled dependencies of this platform
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          cache-on-failure: true
+          shared-key: build
 
       - name: Shared Cargo cache
         uses: actions/cache/restore@v6
