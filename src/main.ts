@@ -32,6 +32,8 @@ import {
   serializeDocLocal,
 } from "./utils/format";
 import { collectionFile } from "./utils/collectionName";
+import { withAnonymous } from "./utils/anonymous";
+import { startingPlace } from "./utils/lastPlace";
 import { createMasker, maskWhileRecording, type Masker, type PageMask } from "./utils/mask";
 import { askDialog, askText, dismissDialog } from "./components/AskDialog";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
@@ -45,7 +47,11 @@ const isTauri = () =>
 
 let workspaces: SavedWorkspace[] = [];
 let activeWorkspace: string | null = null;
+/** The app's own folder, for working without a workspace. */
+let anonymousPath: string | null = null;
 let treeNodes: CollectionNode[] = [];
+/** The open workspace could not be read, so an empty tree does not mean it has no collections. */
+let treeUnreadable = false;
 let activeNode: CollectionNode | null = null;
 let activeRequestIndex = 0;
 let loadedEnvs: Record<string, Record<string, unknown>> = {
@@ -1170,7 +1176,7 @@ function renderHeadersCount(req: ParsedRequest) {
 
 function renderVisualBuilder() {
   document.querySelector(".request-pane")!.classList.toggle("no-request", editorClosed);
-  $("emptyAddWorkspaceBtn").classList.toggle("hidden", Boolean(activeWorkspace) || !isTauri());
+  $("emptyAddWorkspaceBtn").classList.toggle("hidden", (Boolean(activeWorkspace) && !isAnonymous()) || !isTauri());
   if (editorClosed) return updateRequestPreview();
   const req = getActiveReq();
   reqNameInput.value = req.name;
@@ -1312,7 +1318,8 @@ function renderSidebarTree() {
   const drafts = treeNodes.filter((n) => n.is_draft);
 
   if (collections.length === 0) {
-    collectionsTree.innerHTML = `<div class="empty-hint">No collections yet</div>`;
+    const hint = treeUnreadable ? "This folder could not be read" : "No collections yet";
+    collectionsTree.innerHTML = `<div class="empty-hint">${hint}</div>`;
   }
   if (drafts.length === 0) {
     draftsTree.innerHTML = `<div class="empty-hint">No drafts</div>`;
@@ -1656,6 +1663,7 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   renderVisualBuilder();
   savedDoc = JSON.stringify(currentDoc);
   renderSidebarTree();
+  rememberPlace();
 }
 
 function renderEnvDropdown(names: string[], preferred?: string) {
@@ -1698,6 +1706,7 @@ function renderEnvDropdown(names: string[], preferred?: string) {
 }
 
 function renderWorkspaceDropdown() {
+  $("reloadWorkspaceBtn").classList.toggle("hidden", !activeWorkspace);
   if (workspaces.length === 0) {
     workspaceDropdown.setLabel("No Workspace");
     workspaceDropdown.setOptions([], "Click + to add a workspace");
@@ -1715,20 +1724,58 @@ function renderWorkspaceDropdown() {
       onSelect: async () => {
         if (await leaveRequest()) await openWorkspace(ws.path);
       },
-      remove: { title: `Close ${ws.name}`, code: `ws.close:${ws.name}`, onClick: () => closeWorkspace(ws) },
+      remove:
+        ws.path === anonymousPath
+          ? undefined
+          : { title: `Close ${ws.name}`, code: `ws.close:${ws.name}`, onClick: () => closeWorkspace(ws) },
     }))
   );
 }
 
-/** Switch to a workspace and open its first request. */
-async function openWorkspace(path: string) {
+/** Switch to a workspace and open the given request, or else its first one. Returns why it could not be read, or null. */
+async function openWorkspace(path: string, file: string | null = null, index = 0): Promise<string | null> {
   activeWorkspace = path;
   sessionGlobals = {};
   closeEditor();
   renderWorkspaceDropdown();
-  await loadWorkspaceContents();
+  const problem = await loadWorkspaceContents();
+  const last = treeNodes.find((n) => n.file_path === file);
   const first = treeNodes[0];
-  if (first?.requests.length) await selectRequest(first, 0);
+  if (last?.requests[index]) await selectRequest(last, index);
+  else if (first?.requests.length) await selectRequest(first, 0);
+  // An empty workspace has no request to remember it by.
+  else rememberPlace();
+  return problem;
+}
+
+const LAST_PLACE = "bidhero_last_place";
+
+/** Save where the user is working. What a recording opens is not their work. */
+function rememberPlace() {
+  if (!isTauri() || !activeWorkspace || endRecording) return;
+  const place = { workspace: activeWorkspace, file: activeNode?.file_path ?? null, index: activeRequestIndex };
+  localStorage.setItem(LAST_PLACE, JSON.stringify(place));
+}
+
+/** Pick up what changed on disk. Unsaved changes on screen stay as they are. */
+async function reloadWorkspace() {
+  closeAllOverlays();
+  const unsaved = hasUnsavedChanges();
+  if (await loadWorkspaceContents()) return;
+  const fresh = treeNodes.find((n) => n.file_path === activeNode?.file_path);
+  if (unsaved) {
+    if (fresh) activeNode = fresh;
+    updateRequestPreview();
+    return showToast("Workspace reloaded. Your unsaved changes are kept");
+  }
+  if (activeNode) {
+    const name = activeNode.requests[activeRequestIndex]?.name;
+    const same = fresh?.requests[activeRequestIndex]?.name === name;
+    const index = same ? activeRequestIndex : (fresh?.requests.findIndex((r) => r.name === name) ?? -1);
+    if (fresh && index >= 0) await selectRequest(fresh, index);
+    else closeEditor();
+  }
+  showToast("Workspace reloaded");
 }
 
 /** Take a workspace off the list. Its folder is never touched. */
@@ -1744,7 +1791,7 @@ async function closeWorkspace(ws: SavedWorkspace) {
   if (isActive && !(await leaveRequest())) return;
   try {
     workspaces = isTauri()
-      ? await invoke<SavedWorkspace[]>("remove_workspace", { path: ws.path })
+      ? withAnonymous(await invoke<SavedWorkspace[]>("remove_workspace", { path: ws.path }), anonymousPath)
       : workspaces.filter((w) => w.path !== ws.path);
   } catch (err) {
     return showToast(`Workspace error: ${String(err)}`);
@@ -1758,6 +1805,7 @@ function showNoWorkspace() {
   activeWorkspace = null;
   sessionGlobals = {};
   treeNodes = [];
+  treeUnreadable = false;
   currentGitInfo = { ...noGitInfo };
   loadedEnvs = {};
   closeEditor();
@@ -1775,9 +1823,10 @@ async function pickWorkspace(): Promise<string | null> {
   try {
     const picked = await invoke<string | null>("pick_folder");
     if (!picked) return null;
-    workspaces = await invoke<SavedWorkspace[]>("add_workspace", { path: picked });
+    const saved = await invoke<SavedWorkspace[]>("add_workspace", { path: picked });
+    workspaces = withAnonymous(saved, anonymousPath);
     // The saved path can differ from the picked one (symlinks); a new entry goes last.
-    return (workspaces.find((w) => w.path === picked) ?? workspaces[workspaces.length - 1]).path;
+    return (saved.find((w) => w.path === picked) ?? saved[saved.length - 1]).path;
   } catch (err) {
     showToast(`Workspace error: ${String(err)}`);
     return null;
@@ -1802,11 +1851,19 @@ async function refreshWorkspaces() {
 
   appSettings = await invoke<AppSettings>("get_settings");
   applyTheme(appSettings.theme);
-  workspaces = await invoke<SavedWorkspace[]>("get_workspaces");
+  anonymousPath = await invoke<string>("get_anonymous_workspace").catch((err) => {
+    showToast(`Anonymous is unavailable: ${String(err)}`);
+    return null;
+  });
+  workspaces = withAnonymous(await invoke<SavedWorkspace[]>("get_workspaces"), anonymousPath);
 
   if (workspaces.length === 0) return showNoWorkspace();
-  const current = workspaces.find((w) => w.path === activeWorkspace) ?? workspaces[0];
-  await openWorkspace(current.path);
+  const place = startingPlace(localStorage.getItem(LAST_PLACE), workspaces.map((w) => w.path));
+  if (place) await openWorkspace(place.workspace, place.file, place.index);
+}
+
+function isAnonymous(): boolean {
+  return activeWorkspace !== null && activeWorkspace === anonymousPath;
 }
 
 function isActiveWorkspaceLocalOnly(): boolean {
@@ -1875,23 +1932,33 @@ $("gitBtn").addEventListener("mouseleave", () => {
   $("gitHoverTooltip").classList.add("hidden");
 });
 
-async function loadWorkspaceContents() {
+/** Read the open workspace from disk. A failure is shown to the user and returned. */
+async function loadWorkspaceContents(): Promise<string | null> {
   if (!isTauri()) {
     renderGitBadge();
     treeNodes = buildPreviewTree();
     renderSidebarTree();
-    return;
+    return null;
   }
-  if (!activeWorkspace) return;
+  if (!activeWorkspace) return null;
   currentGitInfo = await invoke<GitRepoInfo>("get_git_info", {
     repoPath: activeWorkspace,
   });
   renderGitBadge();
-  treeNodes = await invoke<CollectionNode[]>("get_workspace_tree", {
-    path: activeWorkspace,
-  });
+  let problem: string | null = null;
+  try {
+    treeNodes = await invoke<CollectionNode[]>("get_workspace_tree", {
+      path: activeWorkspace,
+    });
+  } catch (err) {
+    problem = String(err);
+    treeNodes = [];
+    showToast(problem, 8000);
+  }
+  treeUnreadable = problem !== null;
   await refreshEnvironments();
   renderSidebarTree();
+  return problem;
 }
 
 /**
@@ -2387,6 +2454,7 @@ document.querySelectorAll(".btab").forEach((btn) => {
 
 // Workspace, Collections, Drafts, Save, Send
 $("addWorkspaceBtn").onclick = () => openAddWorkspace();
+$("reloadWorkspaceBtn").onclick = () => reloadWorkspace();
 sidebarFilter.oninput = renderSidebarTree;
 
 /** The file for a new collection. Throws if the name is unusable or taken: saving would overwrite that file. */
@@ -3053,6 +3121,10 @@ async function openSettingsModal() {
   $("allowAgentGroup").classList.toggle("hidden", !canRecord());
   const activeWsObj = workspaces.find((w) => w.path === activeWorkspace);
   $<HTMLSelectElement>("workspaceFormatSelect").value = activeWsObj?.format || "http";
+  // Anonymous is always .http files, outside Git.
+  for (const id of ["localOnlyCheckbox", "workspaceFormatSelect"]) {
+    $(id).closest(".field-group")?.classList.toggle("hidden", isAnonymous());
+  }
   $("settingsModal").classList.remove("hidden");
 }
 
@@ -3086,15 +3158,13 @@ $("saveSettingsBtn").onclick = async () => {
 
   if (isTauri()) {
     await invoke("save_settings", { settings: appSettings });
-    if (activeWorkspace) {
-      workspaces = await invoke<SavedWorkspace[]>("set_workspace_local_only", {
-        path: activeWorkspace,
-        localOnly,
-      });
-      workspaces = await invoke<SavedWorkspace[]>("set_workspace_format", {
+    if (activeWorkspace && !isAnonymous()) {
+      await invoke("set_workspace_local_only", { path: activeWorkspace, localOnly });
+      const saved = await invoke<SavedWorkspace[]>("set_workspace_format", {
         path: activeWorkspace,
         format: wsFormat,
       });
+      workspaces = withAnonymous(saved, anonymousPath);
     }
     await loadWorkspaceContents();
   } else {
@@ -3348,21 +3418,31 @@ function blockInput(block: boolean) {
 }
 
 /** Values to hide from a recording or an agent. Fails if they cannot be read, since they could not be hidden. */
-const privateValues = async () =>
-  isTauri() && activeWorkspace
-    ? invoke<string[]>("get_private_values", { workspacePath: activeWorkspace })
+const privateValues = async (workspacePath = activeWorkspace): Promise<string[]> =>
+  isTauri() && workspacePath
+    ? invoke<string[]>("get_private_values", { workspacePath })
     : [];
 
-async function beginRecording(): Promise<{ workspace: string }> {
+/** `requested`: a folder the user agreed to open for this recording only. */
+async function beginRecording(requested: string | null): Promise<{ workspace: string }> {
+  const workspace = requested ?? activeWorkspace;
+  if (!workspace) throw new Error("Open a workspace in BidHero before recording");
+  const switching = workspace !== activeWorkspace;
+  // Both workspaces: something of the current one can still be on screen.
   const secrets = await privateValues();
+  if (switching) secrets.push(...(await privateValues(workspace)));
   if (endRecording) throw new Error("A recording is already running");
-  if (!activeWorkspace) throw new Error("Open a workspace in BidHero before recording");
   if (document.querySelector(".modal:not(.hidden)")) {
     throw new Error("Close the open dialog in BidHero before recording");
   }
   closeAllOverlays();
+  if (!switching) {
+    const problem = await loadWorkspaceContents();
+    if (problem) throw new Error(problem);
+  }
 
   // Everything a script can change, so the user gets their window back as it was.
+  const before = { activeWorkspace, workspaces, treeNodes, treeUnreadable, currentGitInfo };
   const doc = currentDoc;
   const node = activeNode;
   const index = activeRequestIndex;
@@ -3393,6 +3473,7 @@ async function beginRecording(): Promise<{ workspace: string }> {
     document.documentElement.classList.remove("recording");
     blockInput(false);
     closeAllOverlays();
+    ({ activeWorkspace, workspaces, treeNodes, treeUnreadable, currentGitInfo } = before);
     currentDoc = doc;
     activeNode = node;
     activeRequestIndex = index;
@@ -3402,6 +3483,8 @@ async function beginRecording(): Promise<{ workspace: string }> {
     loadedEnvs = envs;
     renderEnvDropdown(Object.keys(envs).sort(), envName);
     document.documentElement.setAttribute("data-theme", theme);
+    renderWorkspaceDropdown();
+    renderGitBadge();
     renderSaveMenu();
     renderVisualBuilder();
     renderSidebarTree();
@@ -3414,7 +3497,21 @@ async function beginRecording(): Promise<{ workspace: string }> {
       el.className = cls;
     }
   };
-  return { workspace: activeWorkspace };
+  if (switching) {
+    try {
+      if (!workspaces.some((w) => w.path === workspace)) {
+        // On screen only: the saved list does not change.
+        const name = workspace.split("/").pop() || workspace;
+        workspaces = [...workspaces, { name, path: workspace, local_only: false, format: "http" }];
+      }
+      const problem = await openWorkspace(workspace);
+      if (problem) throw new Error(problem);
+    } catch (err) {
+      endRecording();
+      throw err;
+    }
+  }
+  return { workspace };
 }
 
 function findCollection(file: string): CollectionNode {
@@ -3529,7 +3626,7 @@ async function playAgentStep(step: RecorderStep): Promise<unknown> {
 }
 
 async function playRecorderStep(step: RecorderStep): Promise<unknown> {
-  if (step.action === "begin") return beginRecording();
+  if (step.action === "begin") return beginRecording(step.workspace);
   if (step.action === "end") return endRecording?.();
   if (!endRecording) return playAgentStep(step);
   if (step.action === "click" || step.action === "menu" || step.action === "type") {

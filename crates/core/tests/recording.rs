@@ -9,7 +9,7 @@ use http_client_core::{
     env::private_values,
     http_file::parse_http_file,
     mock_server::start_mock_server,
-    recording::{resolve_output_path, RecordRequest},
+    recording::{ensure_writable, resolve_output_path, resolve_workspace, RecordRequest},
     runner::{execute_request_recorded, ExecutionResult, RecordingRoute, RequestContext},
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -317,4 +317,118 @@ mod socket {
         assert_eq!(request_recording(&path, &send_script()).await.unwrap_err(), "busy");
         let _ = std::fs::remove_file(&path);
     }
+}
+
+#[tokio::test]
+async fn a_writable_folder_is_used_without_asking_and_left_empty() {
+    let ws = TempWorkspace::new("write");
+    let path = ws.root.join("clip.webp");
+    let got = ensure_writable(&path, |_| async { panic!("nothing to ask") }).await.unwrap();
+    assert_eq!(got, path);
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+mod denied_folder {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    fn locked(ws: &TempWorkspace, mode: u32) -> PathBuf {
+        let dir = ws.root.join("locked");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        dir
+    }
+
+    fn unlock(dir: &Path) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn allowing_the_same_folder_keeps_the_path() {
+        let ws = TempWorkspace::new("write");
+        let dir = locked(&ws, 0o500);
+        let got = ensure_writable(&dir.join("clip.webp"), |asked| async move {
+            unlock(&asked);
+            Some(asked)
+        })
+        .await;
+        assert_eq!(got.unwrap(), dir.join("clip.webp"));
+    }
+
+    #[tokio::test]
+    async fn picking_another_folder_saves_there_under_the_same_name() {
+        let ws = TempWorkspace::new("write");
+        let dir = locked(&ws, 0o500);
+        let other = ws.root.clone();
+        let got = ensure_writable(&dir.join("clip.webp"), |_| async { Some(other) }).await;
+        unlock(&dir);
+        assert_eq!(got.unwrap(), ws.root.join("clip.webp"));
+    }
+
+    #[tokio::test]
+    async fn a_file_already_in_the_picked_folder_is_not_replaced() {
+        let ws = TempWorkspace::new("write");
+        let dir = locked(&ws, 0o500);
+        fs::write(ws.root.join("clip.webp"), "mine").unwrap();
+        let other = ws.root.clone();
+        let got = ensure_writable(&dir.join("clip.webp"), |_| async { Some(other) }).await;
+        unlock(&dir);
+        assert!(got.unwrap_err().contains("already exists"));
+        assert_eq!(fs::read_to_string(ws.root.join("clip.webp")).unwrap(), "mine");
+    }
+
+    #[tokio::test]
+    async fn cancelling_or_staying_locked_is_an_error_naming_the_folder() {
+        let ws = TempWorkspace::new("write");
+        let dir = locked(&ws, 0o500);
+        let path = dir.join("clip.webp");
+        let cancelled = ensure_writable(&path, |_| async { None }).await.unwrap_err();
+        let still_locked = ensure_writable(&path, |d| async { Some(d) }).await.unwrap_err();
+        unlock(&dir);
+        for error in [cancelled, still_locked] {
+            assert!(error.contains("not allowed to save in") && error.contains("locked"), "{error}");
+        }
+    }
+
+    /// macOS can refuse even to look inside a folder the user has not allowed.
+    #[test]
+    fn a_folder_that_cannot_be_seen_is_not_reported_as_missing() {
+        let ws = TempWorkspace::new("write");
+        let dir = locked(&ws, 0o000);
+        let path = dir.join("sub/clip.webp");
+        let got = resolve_output_path(Some(&path), &ws.root);
+        unlock(&dir);
+        assert_eq!(got.unwrap(), path);
+    }
+}
+
+#[test]
+fn a_script_can_name_an_absolute_workspace() {
+    let with = |path: &str| {
+        script(&format!(r#"{{"workspace":"{path}","steps":[{{"action":"send"}}]}}"#))
+    };
+    assert_eq!(with("/work/api").unwrap().workspace.unwrap(), Path::new("/work/api"));
+    assert!(with("api").unwrap_err().contains("absolute"));
+    assert!(with(r"/work/api\nSafe").unwrap_err().contains("absolute"));
+    assert!(script(r#"{"steps":[{"action":"send"}]}"#).unwrap().workspace.is_none());
+}
+
+#[test]
+fn the_workspace_to_open_must_be_an_existing_folder() {
+    let ws = TempWorkspace::new("open");
+    let file = ws.write("users.http", "");
+    assert_eq!(resolve_workspace(&ws.root).unwrap(), ws.root.canonicalize().unwrap());
+    assert!(resolve_workspace(&file).unwrap_err().contains("not a folder"));
+    assert!(resolve_workspace(&ws.root.join("no")).unwrap_err().contains("Cannot open"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_workspace_resolves_to_the_real_folder() {
+    let ws = TempWorkspace::new("link");
+    std::fs::create_dir(ws.root.join("real")).unwrap();
+    std::os::unix::fs::symlink(ws.root.join("real"), ws.root.join("link")).unwrap();
+    let real = ws.root.join("real").canonicalize().unwrap();
+    assert_eq!(resolve_workspace(&ws.root.join("link")).unwrap(), real);
 }

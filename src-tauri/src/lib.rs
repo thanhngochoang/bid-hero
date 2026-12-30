@@ -64,6 +64,12 @@ fn get_workspaces() -> Vec<workspace::SavedWorkspace> {
 }
 
 #[tauri::command]
+fn get_anonymous_workspace() -> Result<String, String> {
+    let dir = workspace::anonymous_workspace().map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn pick_folder() -> Option<String> {
     rfd::AsyncFileDialog::new()
         .pick_folder()
@@ -113,20 +119,33 @@ fn list_workspace_files(path: String) -> Result<Vec<workspace::WorkspaceEntry>, 
 }
 
 #[tauri::command]
-fn get_workspace_tree(path: String) -> Result<Vec<workspace::CollectionNode>, String> {
+fn get_workspace_tree(
+    recording: tauri::State<'_, RecordingState>,
+    path: String,
+) -> Result<Vec<workspace::CollectionNode>, String> {
     let root = PathBuf::from(&path);
-    if workspace::is_workspace_local_only(&root) {
-        workspace::ensure_local_only_git_exclude(&root).map_err(|e| e.to_string())?;
-    } else {
-        workspace::ensure_draft_gitignored(&root).map_err(|e| e.to_string())?;
-    }
     let settings = workspace::load_app_settings();
     let custom_drafts = settings
         .drafts_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
-    workspace::get_workspace_tree(&root, custom_drafts.as_deref()).map_err(|e| e.to_string())
+    let tree = workspace::get_workspace_tree(&root, custom_drafts.as_deref()).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            // Choosing a folder in the system dialog also grants access to it.
+            return format!("{e}. Add the folder again with + to allow it.");
+        }
+        e.to_string()
+    })?;
+    // A recording leaves no trace, and its folder may not even be on the list.
+    if !recording.is_recording() {
+        if workspace::is_workspace_local_only(&root) {
+            workspace::ensure_local_only_git_exclude(&root).map_err(|e| e.to_string())?;
+        } else {
+            workspace::ensure_draft_gitignored(&root).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(tree)
 }
 
 #[tauri::command]
@@ -558,6 +577,7 @@ pub fn run() {
             recorder_reply,
             get_private_values,
             get_workspaces,
+            get_anonymous_workspace,
             pick_folder,
             pick_file,
             pick_save_file,

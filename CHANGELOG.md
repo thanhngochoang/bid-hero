@@ -10,6 +10,10 @@ All notable changes to **BidHero** are documented in this file.
 - **Record the App (macOS)**: The new `record_app` MCP tool, and `bid-hero-mcp record script.json` without an MCP client, play a script in the open BidHero window against a local mock server and save it as an animated WebP. The app captures its own web view, so the Screen Recording permission is not needed. Off by default; turn it on in **Settings > Allow recording**.
 - **Live Hosts While Recording**: A recording script can list `live_hosts` whose requests are really sent; all others still go to the mock server. Needs the new **Settings > Allow live requests while recording**, off by default. The report returns `live_hosts`.
 - **Secrets Masked While Recording**: Values from `http-client.private.env.json` show only their last 4 characters in the recorded window. The request keeps the real value.
+- **Work Without a Workspace**: Pick **Anonymous** in the workspace list, or just start: a new installation opens it. Its requests are saved in the app's own folder, not in a project. It cannot be closed and stays out of Git.
+- **Start Where You Left Off**: BidHero opens the workspace and request that were open last, instead of the first workspace on the list.
+- **Reload Workspace**: ↻ next to the workspace list reads collections and environments from disk again. Unsaved changes stay.
+- **Record Another Workspace**: A top-level `workspace` in a recording script opens that folder for one recording, after you agree in a dialog. The previous workspace comes back afterwards.
 - **Close a Request**: ✕ next to Save closes the open request and keeps its file. Deleting the open request or its collection now closes it too, instead of leaving it on screen.
 - **Close a Workspace**: ✕ beside a workspace in the dropdown takes it off the list. The folder and its files stay on disk.
 - **Unsaved Changes**: BidHero asks before closing or switching away from a request with unsaved changes. They used to be dropped silently.
@@ -18,6 +22,9 @@ All notable changes to **BidHero** are documented in this file.
 - **Integration Tests**: `crates/core/tests/` covers the JetBrains-compatible parser, response handlers, and an end-to-end Collection Runner run against a local stub server.
 
 ### Fixed
+- When macOS did not let BidHero save in a folder, the recording was lost at the end. BidHero now checks first: macOS asks for access, and if that was refused before, a folder dialog gives access without a trip to System Settings.
+- A recording did not show `.http` files and environment values added since the workspace was opened.
+- A workspace folder that could not be read looked like an empty one. BidHero now shows the reason.
 - The `import_curl` MCP tool replaced a collection it could not read as text, and ignored the drafts folder chosen in Settings.
 - `--read-only` and `BIDHERO_READ_ONLY` had no effect on the `record` and `ui` commands.
 - **+ New Collection**, **+ New Env**, and **Add to Collection** (cURL import) did nothing in the macOS app. They now ask for the name in a dialog.

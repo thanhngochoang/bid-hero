@@ -90,6 +90,13 @@ pub(crate) fn config_dir() -> PathBuf {
         .join("bid-hero")
 }
 
+/// The app's own folder for requests that belong to no workspace. Created when missing.
+pub fn anonymous_workspace() -> io::Result<PathBuf> {
+    let dir = config_dir().join("anonymous");
+    fs::create_dir_all(&dir)?;
+    fs::canonicalize(dir)
+}
+
 fn registry_path() -> PathBuf {
     config_dir().join("workspaces.json")
 }
@@ -273,7 +280,10 @@ pub fn list_workspace_files_for_format(
     format: WorkspaceFormat,
 ) -> io::Result<Vec<WorkspaceEntry>> {
     let mut entries = Vec::new();
-    collect_files(workspace_root, workspace_root, format, &mut entries)?;
+    collect_files(workspace_root, workspace_root, format, &mut entries).map_err(|e| {
+        let folder = workspace_root.display();
+        io::Error::new(e.kind(), format!("Cannot read the workspace {folder}: {e}"))
+    })?;
     entries.sort_by(|a, b| a.is_draft.cmp(&b.is_draft).then(a.path.cmp(&b.path)));
     Ok(entries)
 }
@@ -315,16 +325,14 @@ pub(crate) fn is_skipped_dir(name: &str) -> bool {
     name == "node_modules" || name == "target" || name.starts_with('.')
 }
 
+/// Fails only if `dir` itself cannot be read; unreadable folders below it are skipped.
 fn collect_files(
     root: &Path,
     dir: &Path,
     format: WorkspaceFormat,
     out: &mut Vec<WorkspaceEntry>,
 ) -> io::Result<()> {
-    let Ok(read_dir) = fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for item in read_dir.flatten() {
+    for item in fs::read_dir(dir)?.flatten() {
         let Ok(ft) = item.file_type() else {
             continue;
         };
@@ -405,7 +413,8 @@ pub fn get_workspace_tree(
         entries.retain(|e| !e.is_draft);
         if draft_dir.exists() {
             let mut custom_entries = Vec::new();
-            collect_files(draft_dir, draft_dir, WorkspaceFormat::Http, &mut custom_entries)?;
+            // Collections still load when only the drafts folder cannot be read.
+            let _ = collect_files(draft_dir, draft_dir, WorkspaceFormat::Http, &mut custom_entries);
             for mut ce in custom_entries {
                 if ce.is_draft {
                     ce.path = draft_dir.join(&ce.path).to_string_lossy().to_string();
@@ -628,5 +637,31 @@ mod tests {
         assert_eq!(auto.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_workspace_is_an_error_but_an_unreadable_subfolder_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        let root = std::env::temp_dir().join(format!("bidhero-denied-{}", std::process::id()));
+        let sub = root.join("private");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join("users.http"), "GET https://example.com\n").unwrap();
+
+        lock(&sub, 0o000);
+        let partial = get_workspace_tree(&root, None);
+        lock(&sub, 0o700);
+        lock(&root, 0o000);
+        let denied = get_workspace_tree(&root, None);
+        lock(&root, 0o700);
+        fs::remove_dir_all(&root).unwrap();
+        let missing = get_workspace_tree(&root, None);
+
+        assert_eq!(partial.unwrap().len(), 1);
+        let denied = denied.unwrap_err();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(denied.to_string().contains("bidhero-denied"), "{denied}");
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }

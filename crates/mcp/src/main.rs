@@ -285,7 +285,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "record_app",
-            "description": "Record the running BidHero window as an animated WebP while it plays a script. Requests go to a local mock server, except to hosts listed in live_hosts. Needs the macOS app open with Settings > Allow recording turned on. Records the workspace that is open in the app, for at most 60 seconds.",
+            "description": "Record the running BidHero window as an animated WebP while it plays a script. Requests go to a local mock server, except to hosts listed in live_hosts. Needs the macOS app open with Settings > Allow recording turned on. Records the workspace that is open in the app, or the one in workspace, for at most 60 seconds. The app may first ask the user about the workspace or the output folder, so tell them to look at it.",
             "inputSchema": {
                 "type": "object",
                 "required": ["steps"],
@@ -317,6 +317,7 @@ fn tool_definitions() -> Value {
                         "items": { "type": "string" },
                         "description": "Hosts whose requests are really sent, e.g. [\"api.example.com\"]; all others are mocked. Exact host names only: no scheme, port, path or wildcard. Needs Settings > Allow live requests while recording. Real requests can change real data, so ask the user first."
                     },
+                    "workspace": { "type": "string", "description": "Absolute path of a folder to open for this recording only (default: the workspace open in the app). The user has to agree in a dialog." },
                     "output_path": { "type": "string", "description": "Absolute path of a new .webp file (default: a timestamped file in Downloads)." },
                     "fps": { "type": "integer", "minimum": 1, "maximum": recording::MAX_FPS, "description": "Frames per second (default 8)." }
                 }

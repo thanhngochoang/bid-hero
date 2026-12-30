@@ -5,6 +5,9 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
+    fs,
+    future::Future,
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,6 +16,8 @@ pub const DEFAULT_FPS: u32 = 8;
 pub const MAX_FPS: u32 = 15;
 pub const MAX_DURATION_MS: u64 = 60_000;
 pub const MAX_STEPS: usize = 100;
+/// How long the app waits for the user to answer one of its dialogs.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(120);
 
 pub const TABS: [&str; 10] = [
     "params", "auth", "headers", "body", "vars", "tests",
@@ -50,6 +55,9 @@ pub struct RecordRequest {
     pub output_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
+    /// Folder to open for this recording only, once the user agrees. Default: the open workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
     /// Hosts whose requests are really sent. Everything else goes to the mock server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_hosts: Vec<String>,
@@ -119,6 +127,12 @@ impl RecordRequest {
                  api.example.com, without a scheme, port, path or wildcard"
             ));
         }
+        if let Some(path) = &self.workspace {
+            // The path is shown to the user for approval, so nothing may distort it.
+            if !path.is_absolute() || path.to_string_lossy().chars().any(char::is_control) {
+                return Err(format!("workspace must be an absolute path: {:?}", path));
+            }
+        }
         let mut waited = 0u64;
         for step in &self.steps {
             match step {
@@ -169,7 +183,12 @@ pub fn resolve_output_path(requested: Option<&Path>, default_dir: &Path) -> Resu
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
         return Err(format!("output_path must end in .webp: {}", path.display()));
     }
-    if !path.parent().is_some_and(Path::is_dir) {
+    // A folder that macOS does not let us look into is not missing: `ensure_writable` asks for it.
+    let folder_exists = path.parent().is_some_and(|dir| match dir.metadata() {
+        Ok(meta) => meta.is_dir(),
+        Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+    });
+    if !folder_exists {
         return Err(format!("The folder for {} does not exist", path.display()));
     }
     // `symlink_metadata` also catches a dangling symlink, which `exists` would miss.
@@ -177,6 +196,68 @@ pub fn resolve_output_path(requested: Option<&Path>, default_dir: &Path) -> Resu
         return Err(format!("{} already exists", path.display()));
     }
     Ok(path)
+}
+
+/// Make sure the recording can be saved at `path`, before anything is recorded.
+///
+/// The first write to a protected folder such as Documents makes macOS ask the user. If they
+/// refused, now or earlier, macOS does not ask again; `ask_for_folder` then lets them choose the
+/// folder in a system dialog, which grants access to it. Returns the path to use.
+pub async fn ensure_writable<F, A>(path: &Path, ask_for_folder: F) -> Result<PathBuf, String>
+where
+    F: FnOnce(PathBuf) -> A,
+    A: Future<Output = Option<PathBuf>>,
+{
+    match try_write(path).await {
+        Ok(()) => return Ok(path.to_path_buf()),
+        Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(cannot_save(path, &e)),
+        Err(_) => {}
+    }
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default();
+    let Some(chosen) = ask_for_folder(folder.to_path_buf()).await else {
+        return Err(not_allowed(folder));
+    };
+    let path = resolve_output_path(Some(&chosen.join(name)), &chosen)?;
+    match try_write(&path).await {
+        Ok(()) => Ok(path),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(not_allowed(&chosen)),
+        Err(e) => Err(cannot_save(&path, &e)),
+    }
+}
+
+/// Create the file and remove it again. Off the async threads, since macOS holds the call until
+/// the user has answered.
+async fn try_write(path: &Path) -> io::Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        fs::remove_file(&path)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn cannot_save(path: &Path, e: &io::Error) -> String {
+    format!("Could not save {}: {e}", path.display())
+}
+
+fn not_allowed(folder: &Path) -> String {
+    format!(
+        "BidHero is not allowed to save in {}. Record again and choose a folder, or use another output path.",
+        folder.display()
+    )
+}
+
+/// The folder a script asks to record, with symlinks resolved so that the user confirms the
+/// folder that is really opened.
+pub fn resolve_workspace(path: &Path) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(path)
+        .map_err(|e| format!("Cannot open the workspace {}: {e}", path.display()))?;
+    if !real.is_dir() {
+        return Err(format!("The workspace {} is not a folder", path.display()));
+    }
+    Ok(real)
 }
 
 /// The socket the desktop app listens on while "Allow recording" or "Allow agent control" is on.
@@ -188,8 +269,9 @@ pub fn socket_path() -> PathBuf {
 pub async fn request_recording(socket: &Path, req: &RecordRequest) -> Result<RecordReport, String> {
     req.validate()?;
     let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    // The app enforces the duration cap; this only guards against it hanging.
-    let limit = Duration::from_millis(MAX_DURATION_MS * 2);
+    // The app enforces the duration cap; this only guards against it hanging. It may first ask
+    // the user about the workspace and about the output folder.
+    let limit = Duration::from_millis(MAX_DURATION_MS * 2) + ANSWER_LIMIT * 2;
     exchange(socket, line, limit, "Allow recording").await
 }
 

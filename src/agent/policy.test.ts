@@ -41,6 +41,9 @@ test("a recording can read and send, never write or switch workspace", () => {
     assert.ok(refuseCall(cmd, recording), cmd);
   }
   assert.ok(refuseCode("ws.open:other", recording));
+  // It could bring in private values that the recording does not know to mask.
+  assert.ok(refuseCode("ws.reload", recording));
+  assert.equal(refuseCode("ws.reload", live), null);
   assert.ok(refuseCode("settings.theme", recording));
   assert.equal(refuseCode("req.send", recording), null);
 });
