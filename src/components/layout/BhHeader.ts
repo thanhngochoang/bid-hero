@@ -19,6 +19,7 @@ defineLightElement(
         </button>
         <div id="workspaceMenu" class="method-menu hidden" style="left:0;right:auto;min-width:200px;"></div>
       </div>
+      <button data-code="ws.reload" id="reloadWorkspaceBtn" type="button" class="btn btn-ghost btn-help-square hidden" title="Reload Workspace from Disk" aria-label="Reload Workspace from Disk">↻</button>
       <div id="importSplitGroup" class="split-btn-group">
         <button data-code="import.curl" id="importCurlBtn" class="btn btn-primary split-main" type="button">Import<span class="import-suffix"> cURL</span></button>
         <button data-code="import.menu" id="importSplitTrigger" class="btn btn-primary split-arrow" type="button" aria-haspopup="menu" aria-expanded="false" title="More import formats">▾</button>

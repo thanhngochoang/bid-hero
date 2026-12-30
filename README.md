@@ -69,6 +69,7 @@ BidHero supports migrating from (and reading directly in-place via Workspace For
 - **Themes**: Built-in **Dark**, **Midnight Blue**, and **Light** themes in **Settings**.
 
 ### Git Sync & Local-Only Mode
+- **Anonymous**: Work without opening a folder. Requests are saved as `.http` files in the app's own folder (macOS: `~/Library/Application Support/bid-hero/anonymous`) and are still there next time.
 - **Multi-Workspace**: Switch or add multiple project folders from the header split button, and close one with ✕ (its files stay on disk).
 - **Unified Git Sync Pill**: Displays active branch, author avatar/name, ahead/behind commit counts, and changed file count. Run **Pull / Commit & Push** directly from the UI.
 - **Conflict Resolver**: Built-in merge conflict resolution (`Mine`, `Theirs`, `Keep Both`, `Abort Merge`) when `git pull` hits conflicts in `.http` files.
@@ -244,7 +245,8 @@ bid-hero-mcp record script.json --out demo.webp
 | `set_theme` | `theme`: `dark`, `midnight`, `light` |
 | `wait` | `ms` |
 
-- Without `--out` / `output_path` the file goes to Downloads. Existing files are never overwritten.
+- Without `--out` / `output_path` the file goes to Downloads. Existing files are never overwritten. BidHero asks for access to the folder before it starts, if macOS requires it.
+- The open workspace is read from disk again first. A top-level `"workspace": "/absolute/path"` records another folder instead, once you agree in a dialog.
 - Limits: 60 seconds, 100 steps, 1-15 fps (default 8).
 - If a step fails, the recording stops, the part so far is saved, and the report has `"completed": false`.
 - Your mouse and keyboard are ignored in the window while it records, and it returns to its previous state afterwards.

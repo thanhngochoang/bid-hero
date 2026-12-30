@@ -54,15 +54,15 @@ const RECORDING_CALLS = new Set([
   "serialize_http_content",
 ]);
 
-/** Changes that the end of a recording does not undo. */
-const NOT_WHILE_RECORDING = /^(ws\.open:|settings\.theme$|layout\.)/;
+/** Changes that the end of a recording does not undo, or that could show values it does not mask. */
+const NOT_WHILE_RECORDING = /^(ws\.(open:|reload$)|settings\.theme$|layout\.)/;
 
 /** Why an agent may not use this control, or null if it may. */
 export function refuseCode(code: string, { recording, ownEdits }: AgentContext): string | null {
   if (code === "ask.discard" && !ownEdits) return "it throws away the user's unsaved changes, so only the user can click it";
   const rule = USER_ONLY.find(([pattern]) => pattern.test(code));
   if (rule) return `it ${rule[1]}, so only the user can click it`;
-  if (recording && NOT_WHILE_RECORDING.test(code)) return "it would outlast the recording";
+  if (recording && NOT_WHILE_RECORDING.test(code)) return "it is not available while recording";
   return null;
 }
 

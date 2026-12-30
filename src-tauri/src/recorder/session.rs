@@ -7,13 +7,17 @@ use super::{
 use crate::recording_state::{Busy, RecordingState};
 use http_client_core::{
     mock_server,
-    recording::{resolve_output_path, RecordReport, RecordRequest, Step, StepOutcome, MAX_DURATION_MS},
+    recording::{
+        ensure_writable, resolve_output_path, resolve_workspace, RecordReport, RecordRequest, Step,
+        StepOutcome, ANSWER_LIMIT, MAX_DURATION_MS,
+    },
     runner::RecordingRoute,
     workspace::load_app_settings,
 };
 use serde_json::{json, Value};
 use std::{
     fs,
+    future::Future,
     io::Write,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -46,6 +50,7 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     req.require_live_allowed(settings.allow_live_recording)?;
     let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
     let output = resolve_output_path(req.output_path.as_deref(), &downloads)?;
+    let workspace = req.workspace.as_deref().map(resolve_workspace).transpose()?;
     let state = app.state::<RecordingState>();
     let _window = state.window.try_lock().map_err(|_| "BidHero is busy with another recording or agent action")?;
     let _busy: Busy = state.try_begin()?;
@@ -53,7 +58,14 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
         .get_webview_window("main")
         .ok_or("The BidHero window is not open")?;
 
-    let begun = state.ask_ui(app, json!({ "action": "begin" }), STEP_TIMEOUT).await?;
+    // Ask for everything first, so that no finished recording is lost to a refusal.
+    if let Some(workspace) = &workspace {
+        answered(confirm_workspace(&window, workspace)).await??;
+    }
+    let output = answered(ensure_writable(&output, |folder| choose_folder(&window, folder))).await??;
+
+    let begin = json!({ "action": "begin", "workspace": workspace });
+    let begun = state.ask_ui(app, begin, STEP_TIMEOUT).await?;
     let title = window.title().unwrap_or_else(|_| "BidHero".into());
     let _ = window.set_title(&format!("{title} (Recording)"));
 
@@ -66,6 +78,46 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     let report = result?;
     restored?;
     Ok(report)
+}
+
+async fn answered<T>(question: impl Future<Output = T>) -> Result<T, String> {
+    tokio::time::timeout(ANSWER_LIMIT, question)
+        .await
+        .map_err(|_| "Nobody answered the question in BidHero, so nothing was recorded".into())
+}
+
+async fn confirm_workspace(window: &WebviewWindow, workspace: &Path) -> Result<(), String> {
+    const OPEN: &str = "Open and Record";
+    let _ = window.set_focus();
+    let choice = rfd::AsyncMessageDialog::new()
+        .set_title("Record another workspace?")
+        .set_description(format!(
+            "A script wants to open this folder for one recording:\n\n{}\n\nYour current workspace comes back afterwards.",
+            workspace.display()
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(OPEN.into(), "Cancel".into()))
+        .set_parent(window)
+        .show()
+        .await;
+    if choice == rfd::MessageDialogResult::Custom(OPEN.into()) {
+        return Ok(());
+    }
+    Err(format!("The user did not agree to open {}", workspace.display()))
+}
+
+/// macOS lets an app write to a folder the user chose here, even after they refused it before.
+async fn choose_folder(window: &WebviewWindow, folder: PathBuf) -> Option<PathBuf> {
+    let _ = window.set_focus();
+    rfd::AsyncFileDialog::new()
+        .set_title(format!(
+            "BidHero is not allowed to save recordings in \u{201c}{}\u{201d}. Click Open to allow it, or choose another folder.",
+            folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy()
+        ))
+        .set_directory(&folder)
+        .set_parent(window)
+        .pick_folder()
+        .await
+        .map(|chosen| chosen.path().to_path_buf())
 }
 
 async fn with_mock(

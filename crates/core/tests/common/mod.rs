@@ -5,7 +5,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -20,12 +23,15 @@ pub struct TempWorkspace {
 
 impl TempWorkspace {
     pub fn new(label: &str) -> Self {
+        // The clock alone can give two parallel tests the same folder.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let root =
-            std::env::temp_dir().join(format!("bidhero-it-{label}-{}-{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("bidhero-it-{label}-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create temp workspace");
         Self { root }
     }

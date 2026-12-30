@@ -128,7 +128,7 @@ export type RecorderStep =
   | { action: "list" }
   | { action: "begin_snapshot"; labels: boolean }
   | { action: "end_snapshot" }
-  | { action: "begin" }
+  | { action: "begin"; workspace: string | null }
   | { action: "end" }
   | { action: "open_request"; file: string; index: number }
   | { action: "set_url"; url: string }
