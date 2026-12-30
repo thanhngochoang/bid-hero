@@ -1,6 +1,7 @@
 use crate::{
     auth::{build_digest_header, fetch_oauth2_client_credentials, sign_aws_sigv4},
-    env::{interpolate, load_environments, load_environments_for_file, resolve_var_map},
+    access::inside,
+    env::{interpolate, load_environments, load_environments_for_file, resolve_var_map, PRIVATE_ENV_FILE},
     http_file::{ParsedRequest, RequestProtocol},
     mock_server::normalize_mock_path,
     script::run_response_handler,
@@ -8,7 +9,7 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, time::{Duration, Instant}};
+use std::{collections::HashMap, path::{Path, PathBuf}, time::{Duration, Instant}};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -39,6 +40,36 @@ pub struct RequestContext<'a> {
     pub file_path: Option<&'a Path>,
     pub active_env: Option<&'a str>,
     pub globals: &'a HashMap<String, String>,
+    pub uploads: &'a Uploads,
+}
+
+/// Which files a request may upload with `< path`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Uploads {
+    /// The user starts the request.
+    #[default]
+    Anywhere,
+    /// Someone else does: only files in this folder that are not made for secrets.
+    Inside(PathBuf),
+    Nowhere,
+}
+
+impl Uploads {
+    fn allow(&self, path: &str) -> Result<PathBuf, String> {
+        let refused = |why: String| format!("Only the user can upload this file, in the app or a terminal: {why}");
+        match self {
+            Self::Anywhere => Ok(path.into()),
+            Self::Nowhere => Err(refused(format!("{path} is not in a workspace"))),
+            Self::Inside(root) => {
+                let file = inside(root, Path::new(path)).map_err(refused)?;
+                let name = file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                if name.starts_with('.') || name == PRIVATE_ENV_FILE {
+                    return Err(refused(format!("{path} can hold secrets")));
+                }
+                Ok(file)
+            }
+        }
+    }
 }
 
 /// Where requests go while the app is being recorded.
@@ -91,6 +122,7 @@ pub async fn execute_request(
         file_path: None,
         active_env,
         globals: &globals,
+        uploads: &Uploads::Anywhere,
     };
     execute_request_in(&ctx, file_vars, collection_auth, req).await
 }
@@ -139,13 +171,7 @@ async fn execute(
         if !matches!(req.protocol, RequestProtocol::Http | RequestProtocol::GraphQL) {
             return Err("Only HTTP and GraphQL requests can run while recording".into());
         }
-        let needs_token = headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("X-Auth-Type") && v.eq_ignore_ascii_case("OAuth2"))
-            && !headers
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("X-OAuth2-Access-Token") && !v.trim().is_empty());
-        if needs_token {
+        if needs_oauth2_token(&headers) {
             return Err("Fetching an OAuth2 token is blocked while recording".into());
         }
     }
@@ -156,7 +182,7 @@ async fn execute(
         RequestProtocol::Mqtt => run_mqtt(&url, body.as_deref()).await,
         RequestProtocol::Grpc => run_grpc(&url, &headers, body.as_deref()).await,
         RequestProtocol::Http | RequestProtocol::GraphQL => {
-            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol, delivery).await
+            run_http(&req.method, &url, &headers, body.as_deref(), &req.protocol, delivery, ctx.uploads).await
         }
     }?;
 
@@ -232,6 +258,7 @@ async fn run_http(
     body: Option<&str>,
     protocol: &RequestProtocol,
     delivery: Delivery,
+    uploads: &Uploads,
 ) -> Result<ExecutionResult, String> {
     let mut client = reqwest::Client::builder().timeout(Duration::from_secs(30));
     if delivery != Delivery::Normal {
@@ -242,7 +269,7 @@ async fn run_http(
         client = client.no_proxy();
     }
     let client = client.build().map_err(|e| e.to_string())?;
-    let reply = send_http(&client, method_str, url, headers, body, protocol)
+    let reply = send_http(&client, method_str, url, headers, body, protocol, uploads)
         .await
         .map_err(|e| e.to_string())?;
     Ok(reply.into_result())
@@ -273,6 +300,83 @@ impl From<String> for SendError {
     }
 }
 
+/// The value of an `X-Auth-*` setting. The first one counts.
+fn auth_setting<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+/// The token that the request already has, if any.
+fn oauth2_token(headers: &[(String, String)]) -> Option<&str> {
+    auth_setting(headers, "X-OAuth2-Access-Token").filter(|t| !t.trim().is_empty())
+}
+
+fn is_oauth2(headers: &[(String, String)]) -> bool {
+    auth_setting(headers, "X-Auth-Type").is_some_and(|t| t.eq_ignore_ascii_case("OAuth2"))
+}
+
+/// Would sending the request first log in at its token URL?
+pub(crate) fn needs_oauth2_token(headers: &[(String, String)]) -> bool {
+    is_oauth2(headers) && oauth2_token(headers).is_none()
+}
+
+/// The headers to send: without BidHero's own settings, which hold passwords and secret keys.
+fn without_settings(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let is_setting = |name: &str| {
+        let name = name.to_lowercase();
+        name == "x-request-type"
+            || ["x-auth-", "x-oauth2-", "x-digest-", "x-aws-"].iter().any(|prefix| name.starts_with(prefix))
+    };
+    headers.iter().filter(|(k, _)| !is_setting(k)).cloned().collect()
+}
+
+/// The headers to send, with the `Authorization` that the settings ask for. Digest needs an answer
+/// from the server first, so it is not part of this.
+async fn authorize(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let setting = |name: &str| auth_setting(headers, name).unwrap_or_default();
+    let mut clean = without_settings(headers);
+    if is_oauth2(headers) {
+        let token = match oauth2_token(headers) {
+            Some(token) => token.to_string(),
+            None => {
+                fetch_oauth2_client_credentials(
+                    setting("X-OAuth2-Token-Url"),
+                    setting("X-OAuth2-Client-Id"),
+                    setting("X-OAuth2-Client-Secret"),
+                    auth_setting(headers, "X-OAuth2-Scope"),
+                )
+                .await?
+            }
+        };
+        clean.retain(|(k, _)| !k.eq_ignore_ascii_case("Authorization"));
+        clean.push(("Authorization".to_string(), format!("Bearer {token}")));
+    } else if setting("X-Auth-Type").eq_ignore_ascii_case("AWS-SigV4") {
+        let session_token = setting("X-Aws-Session-Token");
+        if !session_token.trim().is_empty() {
+            clean.push(("X-Amz-Security-Token".to_string(), session_token.to_string()));
+        }
+        let (amz_date, payload_hash, auth_hdr) = sign_aws_sigv4(
+            method,
+            url,
+            &clean,
+            body.unwrap_or_default().as_bytes(),
+            setting("X-Aws-Access-Key"),
+            setting("X-Aws-Secret-Key"),
+            auth_setting(headers, "X-Aws-Region").unwrap_or("us-east-1"),
+            auth_setting(headers, "X-Aws-Service").unwrap_or("execute-api"),
+            None,
+        )?;
+        clean.push(("X-Amz-Date".to_string(), amz_date));
+        clean.push(("X-Amz-Content-Sha256".to_string(), payload_hash));
+        clean.push(("Authorization".to_string(), auth_hdr));
+    }
+    Ok(clean)
+}
+
 /// Send one HTTP or GraphQL request with `client`. `headers` may hold the `X-Auth-*` settings.
 pub(crate) async fn send_http(
     client: &reqwest::Client,
@@ -281,6 +385,7 @@ pub(crate) async fn send_http(
     headers: &[(String, String)],
     body: Option<&str>,
     protocol: &RequestProtocol,
+    uploads: &Uploads,
 ) -> Result<HttpReply, SendError> {
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
         .map_err(|e| format!("Invalid HTTP method '{method_str}': {e}"))?;
@@ -289,25 +394,8 @@ pub(crate) async fn send_http(
     let mut has_content_type = false;
     let mut multipart_boundary: Option<String> = None;
 
-    let find_meta = |key: &str| -> Option<String> {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v.clone())
-    };
-    let auth_type = find_meta("X-Auth-Type").unwrap_or_default();
-
-    let mut clean_headers: Vec<(String, String)> = Vec::new();
+    let mut own_headers: Vec<(String, String)> = Vec::new();
     for (k, v) in headers {
-        let lk = k.to_lowercase();
-        if lk.starts_with("x-auth-")
-            || lk.starts_with("x-oauth2-")
-            || lk.starts_with("x-digest-")
-            || lk.starts_with("x-aws-")
-            || lk == "x-request-type"
-        {
-            continue;
-        }
         if k.eq_ignore_ascii_case("Content-Type") {
             has_content_type = true;
             if let Some(b) = extract_boundary(v) {
@@ -315,52 +403,9 @@ pub(crate) async fn send_http(
                 continue;
             }
         }
-        clean_headers.push((k.clone(), v.clone()));
+        own_headers.push((k.clone(), v.clone()));
     }
-
-    // Apply advanced auth if configured
-    if auth_type.eq_ignore_ascii_case("OAuth2") {
-        let token_url = find_meta("X-OAuth2-Token-Url").unwrap_or_default();
-        let client_id = find_meta("X-OAuth2-Client-Id").unwrap_or_default();
-        let client_secret = find_meta("X-OAuth2-Client-Secret").unwrap_or_default();
-        let scope = find_meta("X-OAuth2-Scope");
-        let cached_token = find_meta("X-OAuth2-Access-Token").filter(|t| !t.trim().is_empty());
-
-        let token = if let Some(t) = cached_token {
-            t
-        } else {
-            fetch_oauth2_client_credentials(&token_url, &client_id, &client_secret, scope.as_deref())
-                .await?
-        };
-        clean_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Authorization"));
-        clean_headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-    } else if auth_type.eq_ignore_ascii_case("AWS-SigV4") {
-        let access_key = find_meta("X-Aws-Access-Key").unwrap_or_default();
-        let secret_key = find_meta("X-Aws-Secret-Key").unwrap_or_default();
-        let region = find_meta("X-Aws-Region").unwrap_or_else(|| "us-east-1".to_string());
-        let service = find_meta("X-Aws-Service").unwrap_or_else(|| "execute-api".to_string());
-        let session_token = find_meta("X-Aws-Session-Token").filter(|s| !s.trim().is_empty());
-
-        if let Some(st) = session_token {
-            clean_headers.push(("X-Amz-Security-Token".to_string(), st));
-        }
-
-        let body_bytes = body.map(|b| b.as_bytes()).unwrap_or(b"");
-        let (amz_date, payload_hash, auth_hdr) = sign_aws_sigv4(
-            method_str,
-            url,
-            &clean_headers,
-            body_bytes,
-            &access_key,
-            &secret_key,
-            &region,
-            &service,
-            None,
-        )?;
-        clean_headers.push(("X-Amz-Date".to_string(), amz_date));
-        clean_headers.push(("X-Amz-Content-Sha256".to_string(), payload_hash));
-        clean_headers.push(("Authorization".to_string(), auth_hdr));
-    }
+    let clean_headers = authorize(method_str, url, &own_headers, body).await?;
 
     for (k, v) in &clean_headers {
         builder = builder.header(k, v);
@@ -368,7 +413,7 @@ pub(crate) async fn send_http(
 
     if let Some(raw_body) = body {
         if let Some(boundary) = multipart_boundary {
-            let form = build_multipart_form(raw_body, &boundary)?;
+            let form = build_multipart_form(raw_body, &boundary, uploads)?;
             builder = builder.multipart(form);
         } else if *protocol == RequestProtocol::GraphQL && !raw_body.trim_start().starts_with('{') {
             if !has_content_type {
@@ -388,7 +433,8 @@ pub(crate) async fn send_http(
     let mut resp = builder.send().await?;
 
     // If Digest Auth is enabled and server responded 401 with WWW-Authenticate: Digest ..., compute challenge & retry
-    if auth_type.eq_ignore_ascii_case("Digest") && resp.status().as_u16() == 401 {
+    let setting = |name: &str| auth_setting(headers, name).unwrap_or_default();
+    if setting("X-Auth-Type").eq_ignore_ascii_case("Digest") && resp.status().as_u16() == 401 {
         if let Some(www_auth) = resp
             .headers()
             .get("www-authenticate")
@@ -396,8 +442,6 @@ pub(crate) async fn send_http(
             .map(|s| s.to_string())
         {
             if www_auth.to_lowercase().contains("digest") {
-                let user = find_meta("X-Digest-Username").unwrap_or_default();
-                let pass = find_meta("X-Digest-Password").unwrap_or_default();
                 let parsed_url = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
                 let uri = match parsed_url.query() {
                     Some(q) => format!("{}?{}", parsed_url.path(), q),
@@ -407,8 +451,8 @@ pub(crate) async fn send_http(
                     &www_auth,
                     method_str,
                     &uri,
-                    &user,
-                    &pass,
+                    setting("X-Digest-Username"),
+                    setting("X-Digest-Password"),
                     "00000001",
                     "bidhero01",
                 )?;
@@ -520,7 +564,7 @@ async fn run_sse(url: &str, headers: &[(String, String)]) -> Result<ExecutionRes
         .map_err(|e| e.to_string())?;
 
     let mut builder = client.get(url).header("Accept", "text/event-stream");
-    for (k, v) in headers {
+    for (k, v) in authorize("GET", url, headers, None).await? {
         if !k.eq_ignore_ascii_case("Accept") {
             builder = builder.header(k, v);
         }
@@ -646,11 +690,24 @@ async fn run_mqtt(url_str: &str, body: Option<&str>) -> Result<ExecutionResult, 
     })
 }
 
-async fn run_grpc(
+/// The headers for `grpcurl`. Of the settings only OAuth2 works: the others are for HTTP.
+async fn grpc_headers(
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    if is_oauth2(headers) {
+        authorize("POST", url, headers, body).await
+    } else {
+        Ok(without_settings(headers))
+    }
+}
+
+fn grpc_command(
     url_str: &str,
     headers: &[(String, String)],
     body: Option<&str>,
-) -> Result<ExecutionResult, String> {
+) -> Result<tokio::process::Command, String> {
     let plaintext = url_str.starts_with("grpc://");
     let stripped = url_str
         .strip_prefix("grpc://")
@@ -661,7 +718,6 @@ async fn run_grpc(
         .split_once('/')
         .ok_or("gRPC URL must be grpc://host:port/package.Service/Method")?;
 
-    let started = Instant::now();
     let mut cmd = tokio::process::Command::new("grpcurl");
     if plaintext {
         cmd.arg("-plaintext");
@@ -673,7 +729,18 @@ async fn run_grpc(
         cmd.arg("-d").arg(payload);
     }
     cmd.arg(host_port).arg(method_path);
+    Ok(cmd)
+}
 
+async fn run_grpc(
+    url_str: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<ExecutionResult, String> {
+    let headers = grpc_headers(url_str, headers, body).await?;
+    let mut cmd = grpc_command(url_str, &headers, body)?;
+
+    let started = Instant::now();
     let output = cmd.output().await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "gRPC runner requires `grpcurl` in PATH (install via `brew install grpcurl` on macOS).".to_string()
@@ -766,7 +833,11 @@ fn parse_multipart_parts(raw_body: &str, boundary: &str) -> Vec<(String, Multipa
     fields
 }
 
-fn build_multipart_form(raw_body: &str, boundary: &str) -> Result<reqwest::multipart::Form, String> {
+fn build_multipart_form(
+    raw_body: &str,
+    boundary: &str,
+    uploads: &Uploads,
+) -> Result<reqwest::multipart::Form, String> {
     let mut form = reqwest::multipart::Form::new();
     for (name, val) in parse_multipart_parts(raw_body, boundary) {
         match val {
@@ -774,7 +845,7 @@ fn build_multipart_form(raw_body: &str, boundary: &str) -> Result<reqwest::multi
                 form = form.text(name, txt);
             }
             MultipartFieldValue::FilePath(path) => {
-                let bytes = std::fs::read(&path)
+                let bytes = std::fs::read(uploads.allow(&path)?)
                     .map_err(|e| format!("Không thể đọc file '{path}': {e}"))?;
                 let file_name = std::path::Path::new(&path)
                     .file_name()
@@ -791,6 +862,27 @@ fn build_multipart_form(raw_body: &str, boundary: &str) -> Result<reqwest::multi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grpc_gets_no_settings_and_a_token_when_there_is_one() {
+        let headers = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let sent = |settings: &[(&str, &str)]| {
+            let headers = headers(settings);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let headers = runtime.block_on(grpc_headers("grpc://h:1/a.B/C", &headers, None)).unwrap();
+            let cmd = grpc_command("grpc://h:1/a.B/C", &headers, Some("{}")).unwrap();
+            cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let digest = [("X-Auth-Type", "Digest"), ("X-Digest-Password", "s3cret"), ("X-Trace", "7")];
+        assert_eq!(sent(&digest), "-plaintext -H X-Trace: 7 -d {} h:1 a.B/C");
+        let aws = [("X-Auth-Type", "AWS-SigV4"), ("X-Aws-Secret-Key", "s3cret")];
+        assert_eq!(sent(&aws), "-plaintext -d {} h:1 a.B/C");
+        let oauth =
+            [("X-Auth-Type", "OAuth2"), ("X-OAuth2-Client-Secret", "s3cret"), ("X-OAuth2-Access-Token", "abc")];
+        assert_eq!(sent(&oauth), "-plaintext -H Authorization: Bearer abc -d {} h:1 a.B/C");
+    }
 
     #[test]
     fn parses_multipart_text_and_file_parts() {

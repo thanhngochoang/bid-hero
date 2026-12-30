@@ -1,11 +1,13 @@
 //! Load tests: many virtual users run the HTTP requests of a `.http` file at the same time.
 
 use crate::{
-    auth::fetch_oauth2_client_credentials,
+    auth::fetch_oauth2_token_with,
     env::{interpolate, load_environments_for_file, resolve_var_map},
     external_import::parse_collection_for_path,
     http_file::{ParsedRequest, RequestProtocol},
-    runner::{resolve_effective_headers, send_http, ExecutionResult, HttpReply, SendError},
+    runner::{
+        needs_oauth2_token, resolve_effective_headers, send_http, ExecutionResult, HttpReply, SendError, Uploads,
+    },
     script::{run_response_handler, HandlerOutcome, HANDLER_RULE},
     tests_engine::{evaluate_assertions, extract_variables},
 };
@@ -151,6 +153,7 @@ pub struct LoadTarget<'a> {
     pub allow_hint: &'a str,
     /// Settings that win over the file's `# @load` lines.
     pub settings: Vec<(String, String)>,
+    pub uploads: Uploads,
 }
 
 /// A load test that is ready to run.
@@ -161,7 +164,10 @@ pub struct LoadTest {
     vars: HashMap<String, String>,
     allow_hosts: Vec<String>,
     allow_hint: String,
+    uploads: Uploads,
 }
+
+const TOKEN_URL: &str = "X-OAuth2-Token-Url";
 
 struct Step {
     request: ParsedRequest,
@@ -328,6 +334,7 @@ impl LoadTest {
             vars,
             allow_hosts: target.allow_hosts,
             allow_hint: target.allow_hint.to_string(),
+            uploads: target.uploads,
         };
         let outside = test.check_steps()?;
         Ok((test, outside))
@@ -353,6 +360,19 @@ impl LoadTest {
             for (name, value) in &step.headers {
                 known(name)?;
                 known(value)?;
+            }
+            // The test logs in once before it starts. A value that is not known yet stays a placeholder.
+            let headers: Vec<_> = step
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), fill(v, &vars).unwrap_or_else(|_| v.clone())))
+                .collect();
+            if needs_oauth2_token(&headers) {
+                let url = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(TOKEN_URL)).map_or("", |(_, v)| v);
+                let host = host_of(url).map_err(|e| named(format!("{TOKEN_URL}: {e}")))?;
+                if !host_allowed(&host, &self.allow_hosts) {
+                    outside.push((step.name(), host));
+                }
             }
             if let Some(body) = &step.request.body {
                 known(body)?;
@@ -459,8 +479,11 @@ impl LoadTest {
     async fn fetch_tokens(&mut self) -> Result<(), String> {
         const TOKEN: &str = "X-OAuth2-Access-Token";
         let vars = self.user_vars(1, 1);
+        // Follows no redirect to another host, which could get the client secret.
+        let client = self.client()?;
         let mut tokens: HashMap<[String; 4], String> = HashMap::new();
-        for step in &mut self.steps {
+        let mut steps = std::mem::take(&mut self.steps);
+        for step in &mut steps {
             let setting = |name: &str| {
                 let header = step.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
                 fill(header.map_or("", |(_, v)| v), &vars)
@@ -474,7 +497,7 @@ impl LoadTest {
                 continue;
             }
             let login = [
-                setting("X-OAuth2-Token-Url")?,
+                setting(TOKEN_URL)?,
                 setting("X-OAuth2-Client-Id")?,
                 setting("X-OAuth2-Client-Secret")?,
                 setting("X-OAuth2-Scope")?,
@@ -482,12 +505,14 @@ impl LoadTest {
             if !tokens.contains_key(&login) {
                 let [url, id, secret, scope] = &login;
                 let scope = Some(scope.as_str()).filter(|s| !s.is_empty());
-                let token = fetch_oauth2_client_credentials(url, id, secret, scope).await?;
+                self.check_host(url).map_err(|e| format!("{TOKEN_URL}: {e}"))?;
+                let token = fetch_oauth2_token_with(&client, url, id, secret, scope).await?;
                 tokens.insert(login.clone(), token);
             }
             step.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(TOKEN));
             step.headers.push((TOKEN.into(), tokens[&login].clone()));
         }
+        self.steps = steps;
         Ok(())
     }
 
@@ -514,10 +539,15 @@ impl LoadTest {
         };
         self.check_host(&url).map_err(|e| format!("{}: {e}", step.name()))?;
 
+        if needs_oauth2_token(&headers) {
+            return Ok(Outcome::not_sent("the OAuth2 access token is empty".into()));
+        }
+
         let request = &step.request;
         let sent = Instant::now();
         let reply =
-            send_http(client, &request.method, &url, &headers, body.as_deref(), &request.protocol).await;
+            send_http(client, &request.method, &url, &headers, body.as_deref(), &request.protocol, &self.uploads)
+                .await;
         Ok(match reply {
             Ok(reply) => step.judge(reply),
             Err(SendError::Request(message)) => Outcome::not_sent(message),

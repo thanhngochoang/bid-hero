@@ -80,7 +80,7 @@ Exit code: 0 passed, 1 a limit was missed, the test was stopped with Ctrl+C, or 
 - The time of `> {% %}` scripts is not part of the response times. But a user sends the next request only after the script ends, so heavy scripts lower the requests per second. The result has a warning when users spend more than 10% of their time on scripts. `# @extract` and `# @assert` are much cheaper.
 - A script that runs for more than 5 seconds ends the test with an error, because it cannot be interrupted.
 - A `{{ }}` without a value is reported before the test starts. After a request with a script it becomes a failure during the test instead, because the script might have set it.
-- An OAuth2 token is fetched once before the test. If it expires during the test, requests fail with 401.
+- An OAuth2 token is fetched once before the test, and its host has to be allowed too. If it expires during the test, requests fail with 401.
 
 ## For AI agents
 

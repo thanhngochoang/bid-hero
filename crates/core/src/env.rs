@@ -7,7 +7,7 @@ use std::{
 
 use crate::workspace::is_skipped_dir;
 
-const PRIVATE_ENV_FILE: &str = "http-client.private.env.json";
+pub(crate) const PRIVATE_ENV_FILE: &str = "http-client.private.env.json";
 
 /// Standard JetBrains / REST Client environment map:
 /// `{ "dev": { "baseUrl": "http://localhost:3000" }, "prod": { "baseUrl": "https://api.example.com" } }`

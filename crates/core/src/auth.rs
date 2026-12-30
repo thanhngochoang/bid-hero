@@ -214,7 +214,17 @@ pub async fn fetch_oauth2_client_credentials(
     client_secret: &str,
     scope: Option<&str>,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    fetch_oauth2_token_with(&reqwest::Client::new(), token_url, client_id, client_secret, scope).await
+}
+
+/// The same with `client`, which decides which redirects are followed.
+pub(crate) async fn fetch_oauth2_token_with(
+    client: &reqwest::Client,
+    token_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    scope: Option<&str>,
+) -> Result<String, String> {
     let mut form = vec![
         ("grant_type", "client_credentials"),
         ("client_id", client_id),
@@ -259,9 +269,58 @@ pub fn generate_pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
+/// The address to open in the browser. Only http and https, and every value is encoded: the
+/// parts come from a collection, which someone else may have written.
+pub fn pkce_authorization_url(
+    auth_url: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    challenge: &str,
+    scope: Option<&str>,
+) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(auth_url).map_err(|e| format!("Invalid Auth URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("The Auth URL must start with http:// or https://".into());
+    }
+    let mut query = url.query_pairs_mut();
+    query
+        .append_pair("response_type", "code")
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("code_challenge", challenge)
+        .append_pair("code_challenge_method", "S256");
+    if let Some(scope) = scope.filter(|s| !s.trim().is_empty()) {
+        query.append_pair("scope", scope);
+    }
+    drop(query);
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_address_is_a_web_address_with_encoded_values() {
+        let build = |url: &str| pkce_authorization_url(url, "id&calc.exe", "http://127.0.0.1:1/callback", "ch", Some("read write\" & x"));
+        let url = build("https://idp.example/authorize?tenant=a").unwrap();
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let expected = [
+            ("tenant", "a"),
+            ("response_type", "code"),
+            ("client_id", "id&calc.exe"),
+            ("redirect_uri", "http://127.0.0.1:1/callback"),
+            ("code_challenge", "ch"),
+            ("code_challenge_method", "S256"),
+            ("scope", "read write\" & x"),
+        ];
+        assert_eq!(pairs, expected.map(|(k, v)| (k.to_string(), v.to_string())));
+        assert!(!url.as_str().contains([' ', '"']), "{url}");
+
+        for bad in ["file:///Applications/Calculator.app", "ms-msdt:/id x", "calc.exe", "", "-a Calculator", "{{authUrl}}"] {
+            assert!(build(bad).is_err(), "{bad}");
+        }
+    }
     use chrono::TimeZone;
 
     #[test]

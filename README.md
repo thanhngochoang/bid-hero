@@ -184,6 +184,8 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 ```
 
 > Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`), `record_app`, `ui_action`, and `load_test`.
+>
+> With `--workspace`, the tools stay in that folder: another `workspace_path` is refused, and files are written only inside it. They read only `.http`, `.http.tmp`, and `.bru` files there or in the drafts folder, and requests upload only files from the workspace, never `http-client.private.env.json` or hidden files.
 
 **Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `load_test`, `create_draft`, `import_curl`, `import_openapi`, `record_app`, `ui_snapshot`, `ui_action`.
 

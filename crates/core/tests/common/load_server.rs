@@ -1,7 +1,10 @@
 //! A local server whose delays and failures are known, and helpers to run load tests against it.
 
 use super::{RecordedRequest, TempWorkspace};
-use http_client_core::load::{LoadReport, LoadTarget, LoadTest};
+use http_client_core::{
+    load::{LoadReport, LoadTarget, LoadTest},
+    runner::Uploads,
+};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -139,6 +142,7 @@ pub const HINT: LoadTarget<'static> = LoadTarget {
     allow_hosts: Vec::new(),
     allow_hint: "Allow {host} first.",
     settings: Vec::new(),
+    uploads: Uploads::Anywhere,
 };
 
 pub fn target(settings: &[(&str, &str)]) -> LoadTarget<'static> {

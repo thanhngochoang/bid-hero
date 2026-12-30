@@ -1,6 +1,6 @@
 //! Load tests: the `load` command and the `load_test` tool.
 
-use crate::{read_only_error, resolve_workspace, ServerConfig};
+use crate::{collection_file, read_only_error, resolve_workspace, uploads, ServerConfig};
 use http_client_core::load::{LoadPlan, LoadProgress, LoadReport, LoadTarget, LoadTest, Times};
 use serde_json::{json, Value};
 use std::{fmt::Write as _, io::Write as _, time::Duration};
@@ -61,6 +61,7 @@ async fn test(opts: &Options, cfg: &ServerConfig) -> Result<LoadReport, String> 
         allow_hosts: opts.allow_hosts.clone(),
         allow_hint: "To allow it, add --allow-host {host}",
         settings: opts.settings.clone(),
+        uploads: Default::default(),
     };
     let test = LoadTest::prepare(&workspace, &opts.file, target)?;
     eprintln!("{} users for {} s. Ctrl+C stops early.", test.plan.users, test.plan.duration.as_secs());
@@ -159,6 +160,7 @@ pub async fn call_tool(args: &Value, cfg: &ServerConfig) -> Result<String, Strin
     }
     let workspace = resolve_workspace(args, cfg)?;
     let file = args["rel_file"].as_str().ok_or("Missing required argument: rel_file")?;
+    collection_file(&workspace, file, cfg)?;
     let index = match &args["request_index"] {
         Value::Null => None,
         index => Some(index.as_u64().ok_or("request_index must be 0 or more")? as usize),
@@ -184,6 +186,7 @@ pub async fn call_tool(args: &Value, cfg: &ServerConfig) -> Result<String, Strin
         allow_hosts: cfg.load_hosts.clone(),
         allow_hint: "Only the user can allow it: add {host} to BIDHERO_LOAD_HOSTS in the \"env\" of the MCP configuration, then restart the server",
         settings,
+        uploads: uploads(Some(&workspace), cfg),
     };
     let test = LoadTest::prepare(&workspace, file, target)?;
     if test.plan.users > TOOL_MAX_USERS || test.plan.duration + test.plan.ramp > TOOL_MAX_TIME {

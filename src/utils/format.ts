@@ -1,4 +1,5 @@
 import type { ParsedHttpFile } from "../types";
+import { html, type SafeHtml } from "./html.ts";
 
 export function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -80,20 +81,20 @@ export function avatarColor(name: string): string {
   return palette[Math.abs(hash) % palette.length];
 }
 
-export function avatarHtml(name: string, email?: string | null): string {
+export function avatarHtml(name: string, email?: string | null): SafeHtml {
   const parts = name.trim().split(/\s+/);
   const initials =
     parts.length >= 2
       ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
       : name.slice(0, 2).toUpperCase();
   const bg = avatarColor(name);
-  let ghImg = "";
+  let ghImg: SafeHtml | null = null;
   if (email && email.endsWith("@users.noreply.github.com")) {
     const local = email.split("@")[0];
     const ghUser = local.includes("+") ? local.split("+")[1] : local;
-    ghImg = `<img src="https://avatars.githubusercontent.com/${encodeURIComponent(ghUser)}?size=40" alt="" onerror="this.remove()" />`;
+    ghImg = html`<img src="https://avatars.githubusercontent.com/${encodeURIComponent(ghUser)}?size=40" alt="" />`;
   }
-  return `<span class="avatar" style="background:${bg}" title="${name}${email ? ` <${email}>` : ""}">${initials}${ghImg}</span>`;
+  return html`<span class="avatar" style="background:${bg}" title="${name}${email ? ` <${email}>` : ""}">${initials}${ghImg}</span>`;
 }
 
 export function getVariantBaseName(name: string): string {

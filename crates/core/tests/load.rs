@@ -258,6 +258,57 @@ async fn gets_an_oauth2_token_once() {
     assert!(calls.iter().all(|r| r.header("authorization") == Some("Bearer abc")));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_for_a_token_only_on_allowed_hosts() {
+    let port = Arc::new(AtomicUsize::new(0));
+    let to = port.clone();
+    let server = Server::start(move |r, _| match r.target.as_str() {
+        "/moved" => Reply {
+            status: 307,
+            headers: format!("Location: http://0.0.0.0:{}/stolen\r\n", to.load(Ordering::SeqCst)),
+            ..ok("{}")
+        },
+        _ => ok(r#"{"access_token":"abc","empty":""}"#),
+    });
+    port.store(server.port.into(), Ordering::SeqCst);
+    let oauth = |token_url: &str, more: &str| {
+        format!(
+            "X-Auth-Type: OAuth2\nX-OAuth2-Token-Url: {token_url}\nX-OAuth2-Client-Id: me\nX-OAuth2-Client-Secret: s\n{more}"
+        )
+    };
+    let here = format!("http://127.0.0.1:{}", server.port);
+    let other = format!("http://0.0.0.0:{}/token", server.port);
+    let settings = [("users", "1"), ("duration", "1s")];
+
+    // Known before the test, so the app can ask about it and the others refuse.
+    let content = format!("### A\nGET {here}/a\n{}", oauth(&other, ""));
+    let error = run(&content, target(&settings)).await.unwrap_err();
+    assert!(error.contains("0.0.0.0 is not allowed"), "{error}");
+    let ws = TempWorkspace::new("load-token");
+    ws.write("t.http", &content);
+    let (_, hosts) = LoadTest::prepare_to_ask(&ws.root, "t.http", target(&settings)).unwrap();
+    assert_eq!(hosts, ["0.0.0.0"]);
+    // Not needed when the request has a token already.
+    let has_token = format!("### A\nGET {here}/a\n{}", oauth(&other, "X-OAuth2-Access-Token: abc\n"));
+    assert!(prepare(&ws, &has_token, HINT).is_ok());
+
+    // A redirect does not take the client secret to another host.
+    let moved = format!("### A\nGET {here}/a\n{}", oauth(&format!("{here}/moved"), ""));
+    run(&moved, target(&settings)).await.unwrap_err();
+
+    // An earlier request can leave the token empty. That is a failure, not a reason to log in.
+    let empty = format!(
+        "### A\nGET {here}/a\n# @extract tok = json.empty\n\n### B\nGET {here}/b\n{}",
+        oauth(&other, "X-OAuth2-Access-Token: {{tok}}\n")
+    );
+    let report = run(&empty, target(&settings)).await.unwrap();
+    assert_eq!(report.steps[1].failed, report.steps[1].requests, "{report:?}");
+
+    let requests = server.requests.lock().unwrap();
+    let seen: HashSet<&str> = requests.iter().map(|r| r.target.as_str()).collect();
+    assert_eq!(seen, HashSet::from(["/a", "/moved"]));
+}
+
 /// The numbers against the server's own clock. Run it alone, on a release build:
 /// `cargo test --release -p http-client-core --test load -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread")]

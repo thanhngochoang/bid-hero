@@ -24,12 +24,13 @@ pub struct RecordingState {
     #[cfg(target_os = "macos")]
     pub window: tokio::sync::Mutex<()>,
     busy: Arc<AtomicBool>,
+    agent: Arc<AtomicBool>,
     route: Mutex<Option<RecordingRoute>>,
     next_id: AtomicU64,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
 }
 
-/// Held for the length of a recording; dropping it lets the next one start.
+/// Held for the length of a recording or an agent action; dropping it ends it.
 #[derive(Debug)]
 pub struct Busy(Arc<AtomicBool>);
 
@@ -46,6 +47,17 @@ impl RecordingState {
             return Err("BidHero is already recording".into());
         }
         Ok(Busy(self.busy.clone()))
+    }
+
+    /// Call it while holding `window`, so that one agent action runs at a time.
+    pub fn begin_agent(&self) -> Busy {
+        self.agent.store(true, Ordering::SeqCst);
+        Busy(self.agent.clone())
+    }
+
+    /// Is an agent or a recording script using the page right now?
+    pub fn is_driven(&self) -> bool {
+        self.is_recording() || self.agent.load(Ordering::SeqCst)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -103,6 +115,18 @@ mod tests {
         assert!(state.try_begin().unwrap_err().contains("already recording"));
         drop(first);
         assert!(state.try_begin().is_ok());
+    }
+
+    #[test]
+    fn knows_when_someone_else_drives_the_page() {
+        let state = RecordingState::default();
+        assert!(!state.is_driven());
+        let agent = state.begin_agent();
+        assert!(state.is_driven() && !state.is_recording());
+        drop(agent);
+        assert!(!state.is_driven());
+        let _busy = state.try_begin().unwrap();
+        assert!(state.is_driven());
     }
 
     #[test]

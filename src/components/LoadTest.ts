@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { LoadPlan, LoadProgress, LoadReport, LoadStep, LoadTimes } from "../types";
 import { invoke } from "../utils/bridge";
 import { $ } from "../utils/format";
+import { html, raw, setHtml } from "../utils/html";
 import { chartMarkup, formatNumber, indexAt, layout, type LineChart } from "../utils/lineChart";
 import { showToast } from "./Toast";
 
@@ -79,7 +80,7 @@ class ChartView {
     const { width, height } = this.chart;
     const svg = this.box.querySelector("svg")!;
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    svg.innerHTML = `${chartMarkup(this.chart)}<line class="chart-cursor" visibility="hidden"/>`;
+    setHtml(svg, html`${raw(chartMarkup(this.chart))}<line class="chart-cursor" visibility="hidden"/>`);
     this.renderHover();
   }
 

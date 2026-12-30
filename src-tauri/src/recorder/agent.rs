@@ -31,6 +31,7 @@ pub async fn act(app: &AppHandle, action: &UiAction) -> Result<Value, String> {
     if let UiAction::Snapshot { labels } = action {
         return snapshot(app, &state, *labels).await;
     }
+    let _driving = state.begin_agent();
     let message = serde_json::to_value(action).map_err(|e| e.to_string())?;
     state.ask_ui(app, message, ACTION_TIMEOUT).await
 }

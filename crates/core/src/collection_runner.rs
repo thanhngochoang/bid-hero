@@ -1,6 +1,6 @@
 use crate::{
     http_file::parse_http_file,
-    runner::{execute_request_in, execute_request_recorded, RecordingRoute, RequestContext},
+    runner::{execute_request_in, execute_request_recorded, RecordingRoute, RequestContext, Uploads},
     tests_engine::AssertionOutcome,
 };
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,17 @@ pub async fn run_collection_file(
     rel_file: &str,
     active_env: Option<&str>,
 ) -> Result<CollectionRunReport, String> {
-    run(workspace_root, rel_file, active_env, None).await
+    run(workspace_root, rel_file, active_env, None, &Uploads::Anywhere).await
+}
+
+/// Like [`run_collection_file`], but requests upload only the files that `uploads` allows.
+pub async fn run_collection_file_with(
+    workspace_root: &Path,
+    rel_file: &str,
+    active_env: Option<&str>,
+    uploads: &Uploads,
+) -> Result<CollectionRunReport, String> {
+    run(workspace_root, rel_file, active_env, None, uploads).await
 }
 
 /// Like [`run_collection_file`], but requests go where `route` sends them.
@@ -48,7 +58,7 @@ pub async fn run_collection_file_recorded(
     active_env: Option<&str>,
     route: &RecordingRoute,
 ) -> Result<CollectionRunReport, String> {
-    run(workspace_root, rel_file, active_env, Some(route)).await
+    run(workspace_root, rel_file, active_env, Some(route), &Uploads::Anywhere).await
 }
 
 async fn run(
@@ -56,6 +66,7 @@ async fn run(
     rel_file: &str,
     active_env: Option<&str>,
     route: Option<&RecordingRoute>,
+    uploads: &Uploads,
 ) -> Result<CollectionRunReport, String> {
     let full = workspace_root.join(rel_file);
     let raw = fs::read_to_string(&full).map_err(|e| format!("Failed to read {rel_file}: {e}"))?;
@@ -74,6 +85,7 @@ async fn run(
             file_path: Some(&full),
             active_env,
             globals: &chained_vars,
+            uploads,
         };
         let (vars, auth) = (&parsed.file_vars, &parsed.collection_auth);
         let outcome = match route {

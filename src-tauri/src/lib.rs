@@ -2,9 +2,12 @@ use http_client_core::{
     auth, bid_bundle, collection_runner, curl, env, external_import, git, http_file, mock_server,
     openapi, runner, workspace,
 };
+use access::Access;
 use recording_state::RecordingState;
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{fs, path::Path, sync::Mutex};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
+mod access;
 mod load_test;
 #[cfg(target_os = "macos")]
 mod recorder;
@@ -25,10 +28,13 @@ fn get_settings() -> workspace::AppSettings {
 }
 
 #[tauri::command]
-fn save_settings(
-    #[allow(unused_variables)] app: tauri::AppHandle,
+async fn save_settings(
+    #[allow(unused_variables)] app: AppHandle,
+    window: WebviewWindow,
+    access: State<'_, Access>,
     settings: workspace::AppSettings,
 ) -> Result<workspace::AppSettings, String> {
+    access::confirm_settings(&window, &access, &settings).await?;
     workspace::save_app_settings(&settings).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     recorder::apply_setting(&app, &settings);
@@ -38,7 +44,7 @@ fn save_settings(
 /// The page's answer to a `recorder-step` event.
 #[tauri::command]
 fn recorder_reply(
-    state: tauri::State<'_, RecordingState>,
+    state: State<'_, RecordingState>,
     id: u64,
     error: Option<String>,
     value: Option<serde_json::Value>,
@@ -48,8 +54,8 @@ fn recorder_reply(
 
 /// The values the page must mask while it is being recorded.
 #[tauri::command]
-fn get_private_values(workspace_path: String) -> Result<Vec<String>, String> {
-    env::private_values(&PathBuf::from(workspace_path))
+fn get_private_values(access: State<'_, Access>, workspace_path: String) -> Result<Vec<String>, String> {
+    env::private_values(&access.workspace(&workspace_path)?)
 }
 
 fn refuse_while_recording(state: &RecordingState) -> Result<(), String> {
@@ -71,31 +77,33 @@ fn get_anonymous_workspace() -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn pick_folder() -> Option<String> {
+async fn pick_folder(app: AppHandle) -> Option<String> {
     rfd::AsyncFileDialog::new()
         .pick_folder()
         .await
-        .map(|h| h.path().to_string_lossy().to_string())
+        .map(|h| app.state::<Access>().pick(h.path()))
 }
 
 #[tauri::command]
-async fn pick_file() -> Option<String> {
+async fn pick_file(app: AppHandle) -> Option<String> {
     rfd::AsyncFileDialog::new()
         .pick_file()
         .await
-        .map(|h| h.path().to_string_lossy().to_string())
+        .map(|h| app.state::<Access>().pick(h.path()))
 }
 
 #[tauri::command]
-fn add_workspace(path: String) -> Result<Vec<workspace::SavedWorkspace>, String> {
-    workspace::register_workspace(&PathBuf::from(path)).map_err(|e| e.to_string())
+fn add_workspace(access: State<'_, Access>, path: String) -> Result<Vec<workspace::SavedWorkspace>, String> {
+    workspace::register_workspace(&access.picked(&path)?).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn set_workspace_local_only(
+    access: State<'_, Access>,
     path: String,
     local_only: bool,
 ) -> Result<Vec<workspace::SavedWorkspace>, String> {
+    access.workspace(&path)?;
     workspace::set_workspace_local_only(&path, local_only).map_err(|e| e.to_string())
 }
 
@@ -113,25 +121,19 @@ fn remove_workspace(path: String) -> Result<Vec<workspace::SavedWorkspace>, Stri
 }
 
 #[tauri::command]
-fn list_workspace_files(path: String) -> Result<Vec<workspace::WorkspaceEntry>, String> {
-    let root = PathBuf::from(&path);
-    workspace::ensure_draft_gitignored(&root).map_err(|e| e.to_string())?;
-    workspace::list_workspace_files(&root).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 fn get_workspace_tree(
-    recording: tauri::State<'_, RecordingState>,
+    recording: State<'_, RecordingState>,
+    access: State<'_, Access>,
     path: String,
 ) -> Result<Vec<workspace::CollectionNode>, String> {
-    let root = PathBuf::from(&path);
+    let root = access.workspace(&path)?;
     let settings = workspace::load_app_settings();
     let custom_drafts = settings
         .drafts_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
-    let tree = workspace::get_workspace_tree(&root, custom_drafts.as_deref()).map_err(|e| {
+        .map(Path::new);
+    let tree = workspace::get_workspace_tree(&root, custom_drafts).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             // Choosing a folder in the system dialog also grants access to it.
             return format!("{e}. Add the folder again with + to allow it.");
@@ -151,51 +153,49 @@ fn get_workspace_tree(
 
 #[tauri::command]
 fn move_request(
+    access: State<'_, Access>,
     workspace_path: String,
     source_file: String,
     request_index: usize,
     target_file: String,
     is_source_draft: bool,
 ) -> Result<(), String> {
-    let root = PathBuf::from(workspace_path);
-    let src_path = if PathBuf::from(&source_file).is_absolute() {
-        PathBuf::from(source_file)
-    } else {
-        root.join(source_file)
-    };
-    let tgt_path = if PathBuf::from(&target_file).is_absolute() {
-        PathBuf::from(target_file)
-    } else {
-        root.join(target_file)
-    };
+    let root = access.workspace(&workspace_path)?;
+    // `join` keeps an absolute path, such as a draft in its own folder.
+    let src_path = access.file(&root.join(source_file).to_string_lossy())?;
+    let tgt_path = access.file(&root.join(target_file).to_string_lossy())?;
     workspace::move_request_between_files(&src_path, request_index, &tgt_path, is_source_draft)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_environments(workspace_path: String, file_path: Option<String>) -> env::LoadedEnvironments {
-    let root = PathBuf::from(workspace_path);
-    match file_path {
-        Some(file) => env::load_environments_for_file(&root, &PathBuf::from(file)),
+fn get_environments(
+    access: State<'_, Access>,
+    workspace_path: String,
+    file_path: Option<String>,
+) -> Result<env::LoadedEnvironments, String> {
+    let root = access.workspace(&workspace_path)?;
+    Ok(match file_path {
+        Some(file) => env::load_environments_for_file(&root, Path::new(&file)),
         None => env::load_environments(&root),
-    }
+    })
 }
 
 #[tauri::command]
-fn read_env_file(workspace_path: String, private: bool) -> String {
+fn read_env_file(access: State<'_, Access>, workspace_path: String, private: bool) -> Result<String, String> {
     let name = if private {
         "http-client.private.env.json"
     } else {
         "http-client.env.json"
     };
-    fs::read_to_string(PathBuf::from(workspace_path).join(name)).unwrap_or_else(|_| {
+    Ok(fs::read_to_string(access.workspace(&workspace_path)?.join(name)).unwrap_or_else(|_| {
         "{\n  \"dev\": {\n    \"baseUrl\": \"http://localhost:3000\"\n  }\n}\n".to_string()
-    })
+    }))
 }
 
 #[tauri::command]
-fn save_env_file(workspace_path: String, private: bool, content: String) -> Result<(), String> {
-    let root = PathBuf::from(&workspace_path);
+fn save_env_file(access: State<'_, Access>, workspace_path: String, private: bool, content: String) -> Result<(), String> {
+    let root = access.workspace(&workspace_path)?;
     if workspace::is_workspace_local_only(&root) {
         workspace::ensure_local_only_git_exclude(&root).map_err(|e| e.to_string())?;
     } else {
@@ -226,7 +226,8 @@ fn serialize_http_content(parsed: http_file::ParsedHttpFile, file_path: Option<S
 
 #[tauri::command]
 async fn execute_http_request(
-    recording: tauri::State<'_, RecordingState>,
+    recording: State<'_, RecordingState>,
+    access: State<'_, Access>,
     workspace_path: Option<String>,
     file_path: Option<String>,
     active_env: Option<String>,
@@ -239,14 +240,15 @@ async fn execute_http_request(
         .requests
         .get(request_index)
         .ok_or_else(|| "Không tìm thấy request để chạy".to_string())?;
-    let ws_root = workspace_path.map(PathBuf::from);
-    let file = file_path.map(PathBuf::from);
+    let ws_root = workspace_path.map(|path| access.workspace(&path)).transpose()?;
+    let file = file_path.map(|path| access.file(&path)).transpose()?;
     let globals = globals.unwrap_or_default();
     let ctx = runner::RequestContext {
         workspace_root: ws_root.as_deref(),
         file_path: file.as_deref(),
         active_env: active_env.as_deref(),
         globals: &globals,
+        uploads: &runner::Uploads::Anywhere,
     };
     let (vars, auth) = (&parsed.file_vars, &parsed.collection_auth);
     match recording.request_route()? {
@@ -256,13 +258,15 @@ async fn execute_http_request(
 }
 
 #[tauri::command]
-fn read_http_file(path: String) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| e.to_string())
+fn read_http_file(access: State<'_, Access>, path: String) -> Result<String, String> {
+    // A spec to import can be anywhere, if the user picked it.
+    let file = access.picked(&path).or_else(|_| access.file(&path))?;
+    fs::read_to_string(file).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn save_http_file(path: String, content: String) -> Result<(), String> {
-    let target = PathBuf::from(path);
+fn save_http_file(access: State<'_, Access>, path: String, content: String) -> Result<(), String> {
+    let target = access.file(&path)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -270,21 +274,21 @@ fn save_http_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn delete_http_file(path: String) -> Result<(), String> {
-    fs::remove_file(path).map_err(|e| e.to_string())
+fn delete_http_file(access: State<'_, Access>, path: String) -> Result<(), String> {
+    fs::remove_file(access.file(&path)?).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn save_draft(workspace_path: String, name: String, content: String) -> Result<String, String> {
+fn save_draft(access: State<'_, Access>, workspace_path: String, name: String, content: String) -> Result<String, String> {
     let settings = workspace::load_app_settings();
     let custom_drafts = settings
         .drafts_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+        .map(Path::new);
     let saved = workspace::save_draft(
-        &PathBuf::from(workspace_path),
-        custom_drafts.as_deref(),
+        &access.workspace(&workspace_path)?,
+        custom_drafts,
         &name,
         &content,
     )
@@ -293,90 +297,85 @@ fn save_draft(workspace_path: String, name: String, content: String) -> Result<S
 }
 
 #[tauri::command]
-fn promote_draft(draft_path: String, target_http_path: String) -> Result<(), String> {
-    workspace::promote_draft(&PathBuf::from(draft_path), &PathBuf::from(target_http_path))
-        .map_err(|e| e.to_string())
+fn get_git_info(access: State<'_, Access>, repo_path: String) -> Result<git::GitRepoInfo, String> {
+    Ok(git::get_git_info(&access.workspace(&repo_path)?))
 }
 
 #[tauri::command]
-fn get_git_info(repo_path: String) -> git::GitRepoInfo {
-    git::get_git_info(&PathBuf::from(repo_path))
+fn get_git_changes(access: State<'_, Access>, repo_path: String) -> Result<Vec<git::GitChangedFile>, String> {
+    git::get_git_changes(&access.workspace(&repo_path)?)
 }
 
 #[tauri::command]
-fn get_git_changes(repo_path: String) -> Result<Vec<git::GitChangedFile>, String> {
-    git::get_git_changes(&PathBuf::from(repo_path))
+fn git_pull(access: State<'_, Access>, repo_path: String) -> Result<String, String> {
+    git::git_pull(&access.workspace(&repo_path)?)
 }
 
 #[tauri::command]
-fn git_status(repo_path: String) -> Result<String, String> {
-    git::git_status(&PathBuf::from(repo_path))
-}
-
-#[tauri::command]
-fn git_pull(repo_path: String) -> Result<String, String> {
-    git::git_pull(&PathBuf::from(repo_path))
-}
-
-#[tauri::command]
-fn git_commit_push(repo_path: String, message: String) -> Result<String, String> {
-    git::git_commit_and_push(&PathBuf::from(repo_path), &message)
+fn git_commit_push(access: State<'_, Access>, repo_path: String, message: String) -> Result<String, String> {
+    git::git_commit_and_push(&access.workspace(&repo_path)?, &message)
 }
 
 #[tauri::command]
 fn resolve_git_conflict(
+    access: State<'_, Access>,
     repo_path: String,
     file_path: String,
     strategy: String,
 ) -> Result<String, String> {
-    git::resolve_conflict(&PathBuf::from(repo_path), &file_path, &strategy)
+    git::resolve_conflict(&access.workspace(&repo_path)?, &file_path, &strategy)
 }
 
 #[tauri::command]
-async fn pick_save_file(default_name: String) -> Option<String> {
+async fn pick_save_file(app: AppHandle, default_name: String) -> Option<String> {
     rfd::AsyncFileDialog::new()
         .set_file_name(default_name)
         .save_file()
         .await
-        .map(|h| h.path().to_string_lossy().to_string())
+        .map(|h| app.state::<Access>().pick(h.path()))
 }
 
 #[tauri::command]
 fn export_bid_bundle(
+    access: State<'_, Access>,
     workspace_path: String,
     rel_files: Vec<String>,
     output_path: String,
 ) -> Result<usize, String> {
+    // The page adds the ending when the user leaves it out.
+    let output = match output_path.strip_suffix(".bid") {
+        Some(name) => access.picked(&output_path).or_else(|_| access.picked(name).map(|_| (&output_path).into()))?,
+        None => return Err("The file must end with .bid".into()),
+    };
+    let root = access.workspace(&workspace_path)?;
+    for file in &rel_files {
+        access.file(&root.join(file).to_string_lossy())?;
+    }
     bid_bundle::export_bid_file(
-        &PathBuf::from(workspace_path),
+        &root,
         &rel_files,
-        &PathBuf::from(output_path),
+        &output,
     )
 }
 
 #[tauri::command]
-fn import_bid_bundle(workspace_path: String, bid_path: String) -> Result<Vec<String>, String> {
-    bid_bundle::import_bid_file(&PathBuf::from(workspace_path), &PathBuf::from(bid_path))
+fn import_bid_bundle(access: State<'_, Access>, workspace_path: String, bid_path: String) -> Result<Vec<String>, String> {
+    bid_bundle::import_bid_file(&access.workspace(&workspace_path)?, &access.picked(&bid_path)?)
 }
 
 #[tauri::command]
-fn import_openapi(workspace_path: String, raw_spec: String) -> Result<Vec<String>, String> {
-    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_spec)
+fn import_external_file(access: State<'_, Access>, workspace_path: String, raw_content: String) -> Result<Vec<String>, String> {
+    external_import::import_external_json_or_yaml(&access.workspace(&workspace_path)?, &raw_content)
 }
 
 #[tauri::command]
-fn import_external_file(workspace_path: String, raw_content: String) -> Result<Vec<String>, String> {
-    external_import::import_external_json_or_yaml(&PathBuf::from(workspace_path), &raw_content)
-}
-
-#[tauri::command]
-fn generate_docs(workspace_path: String) -> Result<String, String> {
-    openapi::generate_markdown_docs(&PathBuf::from(workspace_path))
+fn generate_docs(access: State<'_, Access>, workspace_path: String) -> Result<String, String> {
+    openapi::generate_markdown_docs(&access.workspace(&workspace_path)?)
 }
 
 #[tauri::command]
 async fn oauth2_fetch_token(
-    recording: tauri::State<'_, RecordingState>,
+    recording: State<'_, RecordingState>,
     token_url: String,
     client_id: String,
     client_secret: String,
@@ -387,9 +386,24 @@ async fn oauth2_fetch_token(
         .await
 }
 
+/// Open a checked web address. Never through a shell, which would run what follows a `&`.
+fn open_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let (program, args) = ("open", [url]);
+    #[cfg(target_os = "windows")]
+    let (program, args) = ("rundll32", ["url.dll,FileProtocolHandler", url]);
+    #[cfg(target_os = "linux")]
+    let (program, args) = ("xdg-open", [url]);
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot open the browser: {e}"))
+}
+
 #[tauri::command]
 async fn oauth2_pkce_authorize(
-    recording: tauri::State<'_, RecordingState>,
+    recording: State<'_, RecordingState>,
     auth_url: String,
     token_url: String,
     client_id: String,
@@ -404,25 +418,8 @@ async fn oauth2_pkce_authorize(
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
     let (verifier, challenge) = auth::generate_pkce_pair();
-    let mut full_auth_url = format!(
-        "{auth_url}{}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256",
-        if auth_url.contains('?') { "&" } else { "?" },
-        client_id,
-        redirect_uri,
-        challenge
-    );
-    if let Some(s) = scope.as_deref().filter(|s| !s.trim().is_empty()) {
-        full_auth_url.push_str(&format!("&scope={s}"));
-    }
-
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&full_auth_url).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &full_auth_url])
-        .spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&full_auth_url).spawn();
+    let login = auth::pkce_authorization_url(&auth_url, &client_id, &redirect_uri, &challenge, scope.as_deref())?;
+    open_browser(login.as_str())?;
 
     let (mut socket, _) = tokio::time::timeout(
         std::time::Duration::from_secs(120),
@@ -469,18 +466,20 @@ async fn oauth2_pkce_authorize(
 }
 
 #[tauri::command]
-fn git_abort_merge(repo_path: String) -> Result<String, String> {
-    git::git_abort_merge(&PathBuf::from(repo_path))
+fn git_abort_merge(access: State<'_, Access>, repo_path: String) -> Result<String, String> {
+    git::git_abort_merge(&access.workspace(&repo_path)?)
 }
 
 #[tauri::command]
 async fn run_collection(
-    recording: tauri::State<'_, RecordingState>,
+    recording: State<'_, RecordingState>,
+    access: State<'_, Access>,
     workspace_path: String,
     rel_file: String,
     active_env: Option<String>,
 ) -> Result<collection_runner::CollectionRunReport, String> {
-    let (root, env) = (PathBuf::from(workspace_path), active_env.as_deref());
+    let (root, env) = (access.workspace(&workspace_path)?, active_env.as_deref());
+    access.file(&root.join(&rel_file).to_string_lossy())?;
     match recording.request_route()? {
         Some(route) => {
             collection_runner::run_collection_file_recorded(&root, &rel_file, env, &route).await
@@ -491,7 +490,8 @@ async fn run_collection(
 
 #[tauri::command]
 async fn start_mock(
-    state: tauri::State<'_, MockServerState>,
+    access: State<'_, Access>,
+    state: State<'_, MockServerState>,
     workspace_path: String,
     port: u16,
 ) -> Result<MockStatusDto, String> {
@@ -501,7 +501,7 @@ async fn start_mock(
             existing.stop();
         }
     }
-    let handle = mock_server::start_mock_server(&PathBuf::from(workspace_path), port).await?;
+    let handle = mock_server::start_mock_server(&access.workspace(&workspace_path)?, port).await?;
     let dto = MockStatusDto {
         running: true,
         port: Some(handle.port),
@@ -513,7 +513,7 @@ async fn start_mock(
 }
 
 #[tauri::command]
-fn stop_mock(state: tauri::State<'_, MockServerState>) -> Result<MockStatusDto, String> {
+fn stop_mock(state: State<'_, MockServerState>) -> Result<MockStatusDto, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(mut existing) = guard.take() {
         existing.stop();
@@ -526,7 +526,7 @@ fn stop_mock(state: tauri::State<'_, MockServerState>) -> Result<MockStatusDto, 
 }
 
 #[tauri::command]
-fn get_mock_status(state: tauri::State<'_, MockServerState>) -> Result<MockStatusDto, String> {
+fn get_mock_status(state: State<'_, MockServerState>) -> Result<MockStatusDto, String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     match &*guard {
         Some(h) => Ok(MockStatusDto {
@@ -564,6 +564,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(MockServerState(Mutex::new(None)))
         .manage(RecordingState::default())
+        .manage(Access::default())
         .manage(load_test::LoadState::default())
         .setup(|_app| {
             #[cfg(target_os = "macos")]
@@ -573,7 +574,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(access::guarded(tauri::generate_handler![
             get_settings,
             save_settings,
             recorder_reply,
@@ -585,7 +586,6 @@ pub fn run() {
             pick_save_file,
             export_bid_bundle,
             import_bid_bundle,
-            import_openapi,
             import_external_file,
             generate_docs,
             oauth2_fetch_token,
@@ -601,7 +601,6 @@ pub fn run() {
             set_workspace_local_only,
             set_workspace_format,
             remove_workspace,
-            list_workspace_files,
             get_workspace_tree,
             move_request,
             get_environments,
@@ -615,15 +614,13 @@ pub fn run() {
             save_http_file,
             delete_http_file,
             save_draft,
-            promote_draft,
             get_git_info,
             get_git_changes,
-            git_status,
             git_pull,
             git_commit_push,
             resolve_git_conflict,
             git_abort_merge,
-        ])
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

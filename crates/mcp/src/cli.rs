@@ -49,6 +49,7 @@ struct Options {
 
 /// Returns the process exit code: 0 done, 1 failed, 2 wrong usage.
 pub async fn run(args: &[String], mut cfg: ServerConfig) -> i32 {
+    cfg.in_shell = true;
     let call = match parse(args, &mut cfg) {
         Ok(call) => call,
         Err(e) => {

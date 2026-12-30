@@ -1,3 +1,4 @@
+pub mod access;
 pub mod auth;
 pub mod bid_bundle;
 pub mod collection_runner;

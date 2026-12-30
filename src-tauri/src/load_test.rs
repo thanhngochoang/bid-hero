@@ -1,7 +1,7 @@
 //! Load tests started in the app: one at a time, never during a recording, and other hosts only
 //! after the user agrees in a system dialog, which an agent cannot click.
 
-use crate::recording_state::RecordingState;
+use crate::{access::Access, recording_state::RecordingState};
 use http_client_core::{
     external_import::{parse_collection_for_path, serialize_collection_for_path},
     load::{changed_settings, LoadPlan, LoadTarget, LoadTest},
@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -81,6 +80,7 @@ pub async fn start_load_test(
     window: WebviewWindow,
     state: State<'_, LoadState>,
     recording: State<'_, RecordingState>,
+    access: State<'_, Access>,
     request: StartRequest,
 ) -> Result<Started, String> {
     // Taken before looking for a recording, which looks for a load test in the same way.
@@ -88,15 +88,18 @@ pub async fn start_load_test(
     if recording.is_recording() {
         return Err("Load tests cannot run while recording".into());
     }
+    let workspace = access.workspace(&request.workspace_path)?;
+    access.file(&workspace.join(&request.rel_file).to_string_lossy())?;
     let target = LoadTarget {
         active_env: request.active_env.as_deref(),
         index: request.index,
         allow_hosts: Vec::new(),
         allow_hint: "BidHero can ask you only about hosts it knows before the test, so put {host} in the URL or in a variable.",
         settings: request.settings,
+        uploads: Default::default(),
     };
     let (test, hosts) =
-        LoadTest::prepare_to_ask(&PathBuf::from(&request.workspace_path), &request.rel_file, target)?;
+        LoadTest::prepare_to_ask(&workspace, &request.rel_file, target)?;
     if !hosts.is_empty() {
         tokio::time::timeout(ANSWER_LIMIT, confirm(&window, &hosts, &test.plan))
             .await
@@ -167,16 +170,18 @@ pub fn stop_load_test(state: State<'_, LoadState>) {
 /// Write settings to the `# @load` lines of a saved file. Returns all of its lines.
 #[tauri::command]
 pub fn save_load_settings(
+    access: State<'_, Access>,
     path: String,
     settings: Vec<(String, String)>,
 ) -> Result<Vec<(String, String)>, String> {
     if path.to_lowercase().ends_with(".bru") {
         return Err("A .bru file cannot hold load test settings".into());
     }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Cannot read {path}: {e}"))?;
+    let file = access.file(&path)?;
+    let raw = fs::read_to_string(&file).map_err(|e| format!("Cannot read {path}: {e}"))?;
     let mut parsed = parse_collection_for_path(Some(&path), &raw);
     parsed.load = changed_settings(&parsed.load, &settings)?;
-    fs::write(&path, serialize_collection_for_path(Some(&path), &parsed))
+    fs::write(&file, serialize_collection_for_path(Some(&path), &parsed))
         .map_err(|e| format!("Cannot save {path}: {e}"))?;
     Ok(parsed.load)
 }

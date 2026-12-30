@@ -23,6 +23,18 @@ All notable changes to **BidHero** are documented in this file.
 - **Per-Folder Environments**: `http-client.env.json` / `http-client.private.env.json` next to a `.http` file in a sub-folder are loaded and override the workspace-root ones, as in JetBrains.
 - **Integration Tests**: `crates/core/tests/` covers the JetBrains-compatible parser, response handlers, and an end-to-end Collection Runner run against a local stub server.
 
+### Security
+- **Text from Files, Servers, and Git Is Never Markup**: A request name, a file name, a branch or author name, or a response header could hold HTML that ran as code in the app, with access to your files. All of it is now shown as plain text, and a content security policy blocks inline scripts.
+- **File Access Is Limited to Your Folders**: The app's window can read, write, and delete only collection files in your workspaces and the drafts folder, never in hidden folders such as `.git`. New workspaces, imports, and exports need a path you chose in a system dialog.
+- **Opening a Folder Runs Nothing From It**: `git status` and `git log` ignore file system monitors, hooks, filters, and signature programs that the folder's own Git configuration names. Pull, commit, and push still run hooks and filters, as in a terminal.
+- **Settings Ask Before They Allow More**: Turning on recording, live requests, or agent control, or typing a new drafts folder, asks in a system dialog. Commands left to the user are now also refused outside the page while an agent or a script uses the app.
+- **MCP and CLI Write Only in the Workspace**: `import_curl` and `create_draft` refuse paths outside the workspace, and `target_collection` must be a `.http` file. A server started with `--workspace` no longer accepts a `workspace_path` outside that folder.
+- **PKCE Login on Windows**: The login address was passed through `cmd`, which ran whatever followed a `&`. Only `http` and `https` addresses are opened now, without a shell.
+- **SSE and gRPC Keep Your Secrets**: Client secrets, passwords, and AWS keys from a request's auth settings were sent to the server as headers. They now stay on this computer. SSE signs in with OAuth2 or AWS SigV4, and gRPC with OAuth2.
+- **MCP Reads and Uploads Only Your Collections**: The MCP tools open only `.http`, `.http.tmp`, and `.bru` files in the workspace or the drafts folder, so not `http-client.private.env.json`. Requests they send can upload only files in the workspace that are not made for secrets. Shell commands can still name any file.
+- **Load Tests Log In Only at Allowed Hosts**: The OAuth2 token URL needs the same permission as the tested host, and a redirect cannot take the client secret elsewhere.
+- **No Login While Recording**: Writing the OAuth2 token header twice got around the block on fetching tokens.
+
 ### Fixed
 - `{{$uuid}}`, `{{$guid}}`, and `{{$randomInt}}` could give the same value to requests sent at the same time.
 - When macOS did not let BidHero save in a folder, the recording was lost at the end. BidHero now checks first: macOS asks for access, and if that was refused before, a folder dialog gives access without a trip to System Settings.
