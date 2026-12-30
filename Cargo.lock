@@ -307,7 +307,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bid-hero"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "bid-hero-mcp"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "http-client-core",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "http-client-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
