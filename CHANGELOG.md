@@ -4,8 +4,6 @@ All notable changes to **BidHero** are documented in this file.
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-30
-
 ### Added
 - **Load Test**: `bid-hero-mcp load`, or the `load_test` MCP tool, runs a `.http` file with many virtual users at once and reports requests per second, response times, and failures. `> {% %}` scripts run as in the Collection Runner, outside the measured times. Settings can be `# @load` lines in the file, and `--max-p95` and `--max-errors` decide the exit code. Only this computer can be tested until you allow a host. See [docs/load-test.md](docs/load-test.md).
 - **Load Test in the App**: Right-click a collection or a request and choose **Load Test** to run it with live charts of requests per second and p95, numbers for each request, and PASS or FAIL at the end. A system dialog asks before any server other than this computer is tested.
