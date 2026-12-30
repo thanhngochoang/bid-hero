@@ -10,9 +10,9 @@ export function showContextMenu(x: number, y: number, items: HTMLElement[]) {
   const menu = ctxMenuEl();
   menu.innerHTML = "";
   items.forEach((it) => menu.appendChild(it));
-  menu.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - 240)}px`;
   menu.classList.remove("hidden");
+  menu.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
+  menu.style.top = `${Math.max(Math.min(y, window.innerHeight - menu.offsetHeight - 8), 0)}px`;
 }
 
 export function makeCtxBtn(code: string, label: string, onClick: () => void, danger = false): HTMLButtonElement {

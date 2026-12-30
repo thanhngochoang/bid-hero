@@ -8,7 +8,7 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, time::Instant};
+use std::{collections::HashMap, path::Path, time::{Duration, Instant}};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -233,10 +233,7 @@ async fn run_http(
     protocol: &RequestProtocol,
     delivery: Delivery,
 ) -> Result<ExecutionResult, String> {
-    let method = reqwest::Method::from_bytes(method_str.as_bytes())
-        .map_err(|e| format!("Invalid HTTP method '{method_str}': {e}"))?;
-
-    let mut client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+    let mut client = reqwest::Client::builder().timeout(Duration::from_secs(30));
     if delivery != Delivery::Normal {
         client = client.redirect(reqwest::redirect::Policy::none());
     }
@@ -245,6 +242,48 @@ async fn run_http(
         client = client.no_proxy();
     }
     let client = client.build().map_err(|e| e.to_string())?;
+    let reply = send_http(&client, method_str, url, headers, body, protocol)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(reply.into_result())
+}
+
+/// A complete response.
+pub(crate) struct HttpReply {
+    pub status: reqwest::StatusCode,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// From sending the request until the whole body has arrived.
+    pub elapsed: Duration,
+}
+
+/// Why there is no response.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SendError {
+    /// The request could not be put together.
+    #[error("{0}")]
+    Request(String),
+    #[error("{0}")]
+    Transport(#[from] reqwest::Error),
+}
+
+impl From<String> for SendError {
+    fn from(message: String) -> Self {
+        Self::Request(message)
+    }
+}
+
+/// Send one HTTP or GraphQL request with `client`. `headers` may hold the `X-Auth-*` settings.
+pub(crate) async fn send_http(
+    client: &reqwest::Client,
+    method_str: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    protocol: &RequestProtocol,
+) -> Result<HttpReply, SendError> {
+    let method = reqwest::Method::from_bytes(method_str.as_bytes())
+        .map_err(|e| format!("Invalid HTTP method '{method_str}': {e}"))?;
 
     let mut builder = client.request(method.clone(), url);
     let mut has_content_type = false;
@@ -346,7 +385,7 @@ async fn run_http(
     }
 
     let started = Instant::now();
-    let mut resp = builder.send().await.map_err(|e| e.to_string())?;
+    let mut resp = builder.send().await?;
 
     // If Digest Auth is enabled and server responded 401 with WWW-Authenticate: Digest ..., compute challenge & retry
     if auth_type.eq_ignore_ascii_case("Digest") && resp.status().as_u16() == 401 {
@@ -382,42 +421,39 @@ async fn run_http(
                 if let Some(raw_body) = body {
                     retry = retry.body(raw_body.to_string());
                 }
-                resp = retry.send().await.map_err(|e| e.to_string())?;
+                resp = retry.send().await?;
             }
         }
     }
     let status = resp.status();
-    let resp_headers: Vec<(String, String)> = resp
+    let headers = resp
         .headers()
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
+    let body = resp.bytes().await?.to_vec();
+    Ok(HttpReply { status, headers, body, elapsed: started.elapsed() })
+}
 
-    let raw_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let elapsed_ms = started.elapsed().as_millis();
-    let size_bytes = raw_bytes.len();
-    let raw_text = String::from_utf8_lossy(&raw_bytes).to_string();
-
-    let (pretty_body, is_json) = match serde_json::from_str::<serde_json::Value>(&raw_text) {
-        Ok(json) => (
-            serde_json::to_string_pretty(&json).unwrap_or(raw_text),
-            true,
-        ),
-        Err(_) => (raw_text, false),
-    };
-
-    Ok(ExecutionResult {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_string(),
-        elapsed_ms,
-        size_bytes,
-        headers: resp_headers,
-        body: pretty_body,
-        is_json,
-        assertions: vec![],
-        extracted_vars: HashMap::new(),
-        logs: Vec::new(),
-    })
+impl HttpReply {
+    /// JSON bodies are formatted for reading.
+    pub(crate) fn into_result(self) -> ExecutionResult {
+        let raw_text = String::from_utf8_lossy(&self.body).to_string();
+        let (body, is_json) = match serde_json::from_str::<serde_json::Value>(&raw_text) {
+            Ok(json) => (serde_json::to_string_pretty(&json).unwrap_or(raw_text), true),
+            Err(_) => (raw_text, false),
+        };
+        ExecutionResult {
+            status: self.status.as_u16(),
+            status_text: self.status.canonical_reason().unwrap_or("").to_string(),
+            elapsed_ms: self.elapsed.as_millis(),
+            size_bytes: self.body.len(),
+            headers: self.headers,
+            body,
+            is_json,
+            ..Default::default()
+        }
+    }
 }
 
 async fn run_websocket(url: &str, initial_msg: Option<&str>) -> Result<ExecutionResult, String> {
@@ -434,7 +470,7 @@ async fn run_websocket(url: &str, initial_msg: Option<&str>) -> Result<Execution
     }
 
     let mut collected = Vec::new();
-    let timeout = tokio::time::sleep(std::time::Duration::from_secs(3));
+    let timeout = tokio::time::sleep(Duration::from_secs(3));
     tokio::pin!(timeout);
 
     loop {
@@ -479,7 +515,7 @@ async fn run_websocket(url: &str, initial_msg: Option<&str>) -> Result<Execution
 
 async fn run_sse(url: &str, headers: &[(String, String)]) -> Result<ExecutionResult, String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -501,7 +537,7 @@ async fn run_sse(url: &str, headers: &[(String, String)]) -> Result<ExecutionRes
 
     let mut stream = resp.bytes_stream();
     let mut buffer = String::new();
-    let deadline = tokio::time::sleep(std::time::Duration::from_secs(4));
+    let deadline = tokio::time::sleep(Duration::from_secs(4));
     tokio::pin!(deadline);
 
     loop {
@@ -550,7 +586,7 @@ async fn run_mqtt(url_str: &str, body: Option<&str>) -> Result<ExecutionResult, 
     let started = Instant::now();
     let client_id = format!("bidhero-{}", std::process::id());
     let mut opts = rumqttc::MqttOptions::new(client_id, host, port);
-    opts.set_keep_alive(std::time::Duration::from_secs(10));
+    opts.set_keep_alive(Duration::from_secs(10));
 
     let (client, mut eventloop) = rumqttc::AsyncClient::new(opts, 16);
     client
@@ -566,7 +602,7 @@ async fn run_mqtt(url_str: &str, body: Option<&str>) -> Result<ExecutionResult, 
     }
 
     let mut logs = Vec::new();
-    let deadline = tokio::time::sleep(std::time::Duration::from_secs(3));
+    let deadline = tokio::time::sleep(Duration::from_secs(3));
     tokio::pin!(deadline);
 
     loop {

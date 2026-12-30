@@ -39,6 +39,7 @@ import { askDialog, askText, dismissDialog } from "./components/AskDialog";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
 import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
+import { closeLoadTest, openLoadTest, setupLoadTest } from "./components/LoadTest";
 import { attachDragOrClick } from "./components/PanelResizer";
 import { showToast } from "./components/Toast";
 
@@ -1373,6 +1374,7 @@ function renderSidebarTree() {
       e.stopPropagation();
       const items: HTMLElement[] = [
         makeCtxBtn("run", "▶ Run Collection", () => runCollectionModal(node)),
+        makeCtxBtn("load-test", "Load Test", () => loadTestModal(node)),
         makeCtxBtn("new-request", "+ New Request", () => addRequestToCollection(node)),
         makeCtxBtn("auth", "🔑 Collection Auth", () => openCollectionAuthModal(node)),
         makeCtxBtn("raw", "View Raw .http", () => openRawModalForNode(node)),
@@ -1507,6 +1509,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
       makeCtxBtn("raw", "View Raw .http", () => openRawModalForNode(node)),
       makeCtxBtn("add-variant", "Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("duplicate", "Duplicate", () => duplicateRequestInNode(node, req.index)),
+      makeCtxBtn("load-test", "Load Test", () => loadTestModal(node, req)),
       makeCtxSep(),
       makeCtxBtn("delete-request", "Delete Request", () => deleteRequestFromNode(node, req.index), true),
     ];
@@ -2585,6 +2588,7 @@ $("copyRespBtn").onclick = async () => {
 
 function closeAllOverlays() {
   dismissDialog();
+  closeLoadTest();
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   methodMenu.classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
@@ -3241,6 +3245,43 @@ async function runCollectionModal(node: CollectionNode) {
     $("runnerSummary").innerHTML = `<span class="assert-fail">${String(e)}</span>`;
   }
 }
+
+/** Load test a whole file, or one request of it. */
+async function loadTestModal(node: CollectionNode, req?: CollectionRequestItem) {
+  if (!isTauri() || !activeWorkspace) return showToast("Load tests run only in the desktop app");
+  if (activeNode?.file_path === node.file_path && hasUnsavedChanges()) {
+    const message = `A load test uses the saved file, and ${node.file_path} has changes that are not saved.`;
+    if (!(await askDialog("Save changes first?", message, [{ value: "save", label: "Save" }]))) return;
+    try {
+      await saveCurrentCollection();
+    } catch (err) {
+      return showToast(`Could not save: ${String(err)}`);
+    }
+  }
+  try {
+    const content = await invoke<string>("read_http_file", { path: resolveFilePath(node.file_path) });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content, filePath: node.file_path });
+    openLoadTest({
+      workspacePath: activeWorkspace,
+      relFile: node.file_path,
+      index: req?.index,
+      title: req?.name || node.file_path,
+      env: activeEnvName || null,
+      settings: doc.load ?? [],
+      onSaved: (settings) => {
+        if (activeNode?.file_path !== node.file_path) return;
+        // Otherwise the next save of the open request would bring the old settings back.
+        currentDoc.load = settings;
+        const saved = JSON.parse(savedDoc) as ParsedHttpFile;
+        saved.load = settings;
+        savedDoc = JSON.stringify(saved);
+      },
+    });
+  } catch (err) {
+    showToast(`Could not open the load test: ${String(err)}`);
+  }
+}
+if (isTauri()) setupLoadTest();
 
 // Local Mock Server Modal
 function renderMockStatus(dto: MockStatusDto) {

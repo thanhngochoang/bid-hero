@@ -5,6 +5,8 @@ All notable changes to **BidHero** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Load Test**: `bid-hero-mcp load`, or the `load_test` MCP tool, runs a `.http` file with many virtual users at once and reports requests per second, response times, and failures. `> {% %}` scripts run as in the Collection Runner, outside the measured times. Settings can be `# @load` lines in the file, and `--max-p95` and `--max-errors` decide the exit code. Only this computer can be tested until you allow a host. See [docs/load-test.md](docs/load-test.md).
+- **Load Test in the App**: Right-click a collection or a request and choose **Load Test** to run it with live charts of requests per second and p95, numbers for each request, and PASS or FAIL at the end. A system dialog asks before any server other than this computer is tested.
 - **Command Line Without MCP**: Every MCP tool is now also a `bid-hero-mcp` command: `workspaces`, `list`, `show`, `envs`, `run`, `draft`, `import-curl`, and `import-openapi`, next to `record`, `snapshot`, and `ui`. See [docs/cli.md](docs/cli.md).
 - **Agent Control (macOS)**: Every button and field has a short code such as `req.send`. `bid-hero-mcp snapshot` and `bid-hero-mcp ui`, or the `ui_snapshot` and `ui_action` MCP tools, take a picture of the open window, list its controls and layout problems, and use them. Off by default; turn it on in **Settings > Allow agent control**. Deleting, closing workspaces, Git changes, and saving Settings stay with the user. Recording scripts can use the codes with `click`, `menu`, and `type`.
 - **Record the App (macOS)**: The new `record_app` MCP tool, and `bid-hero-mcp record script.json` without an MCP client, play a script in the open BidHero window against a local mock server and save it as an animated WebP. The app captures its own web view, so the Screen Recording permission is not needed. Off by default; turn it on in **Settings > Allow recording**.
@@ -22,6 +24,7 @@ All notable changes to **BidHero** are documented in this file.
 - **Integration Tests**: `crates/core/tests/` covers the JetBrains-compatible parser, response handlers, and an end-to-end Collection Runner run against a local stub server.
 
 ### Fixed
+- `{{$uuid}}`, `{{$guid}}`, and `{{$randomInt}}` could give the same value to requests sent at the same time.
 - When macOS did not let BidHero save in a folder, the recording was lost at the end. BidHero now checks first: macOS asks for access, and if that was refused before, a folder dialog gives access without a trip to System Settings.
 - A recording did not show `.http` files and environment values added since the workspace was opened.
 - A workspace folder that could not be read looked like an empty one. BidHero now shows the reason.

@@ -5,6 +5,7 @@ use http_client_core::{
 use recording_state::RecordingState;
 use std::{fs, path::PathBuf, sync::Mutex};
 
+mod load_test;
 #[cfg(target_os = "macos")]
 mod recorder;
 mod recording_state;
@@ -563,6 +564,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(MockServerState(Mutex::new(None)))
         .manage(RecordingState::default())
+        .manage(load_test::LoadState::default())
         .setup(|_app| {
             #[cfg(target_os = "macos")]
             {
@@ -589,6 +591,9 @@ pub fn run() {
             oauth2_fetch_token,
             oauth2_pkce_authorize,
             run_collection,
+            load_test::start_load_test,
+            load_test::stop_load_test,
+            load_test::save_load_settings,
             start_mock,
             stop_mock,
             get_mock_status,

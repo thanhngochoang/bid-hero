@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod cli;
+mod load_cli;
 mod record_cli;
 mod ui_cli;
 
@@ -14,6 +15,8 @@ mod ui_cli;
 pub struct ServerConfig {
     pub default_workspace: Option<PathBuf>,
     pub read_only: bool,
+    /// Hosts the user lets the `load_test` tool send to.
+    pub load_hosts: Vec<String>,
 }
 
 impl ServerConfig {
@@ -27,6 +30,7 @@ impl ServerConfig {
                 std::env::var("BIDHERO_READ_ONLY").as_deref(),
                 Ok("1" | "true" | "TRUE")
             ),
+            load_hosts: load_cli::hosts_from_env(&std::env::var("BIDHERO_LOAD_HOSTS").unwrap_or_default()),
         }
     }
 
@@ -90,6 +94,7 @@ async fn run_command(name: &str, args: &[String], cfg: ServerConfig) -> i32 {
             println!("{}", cli::USAGE);
             0
         }
+        "load" => load_cli::run(&args[1..], cfg).await,
         "record" => record_cli::run(&args[1..]).await,
         "ui" | "snapshot" => ui_cli::run(args).await,
         _ => cli::run(args, cfg).await,
@@ -174,6 +179,7 @@ pub async fn handle_jsonrpc_line(line: &str, cfg: &ServerConfig) -> Option<Value
 
 fn all_tools() -> Vec<Value> {
     let mut tools = tool_definitions().as_array().cloned().unwrap_or_default();
+    tools.push(load_cli::tool_definition());
     tools.extend(ui_cli::tool_definitions());
     tools
 }
@@ -362,9 +368,13 @@ fn drafts_dir() -> Option<PathBuf> {
     workspace::load_app_settings().drafts_dir.map(PathBuf::from)
 }
 
+fn read_only_error(tool: &str) -> String {
+    format!("Tool '{tool}' is disabled in --read-only mode")
+}
+
 fn require_writable(cfg: &ServerConfig, tool: &str) -> Result<(), String> {
     if cfg.read_only {
-        Err(format!("Tool '{tool}' is disabled in --read-only mode"))
+        Err(read_only_error(tool))
     } else {
         Ok(())
     }
@@ -449,6 +459,7 @@ async fn dispatch_tool(name: &str, args: &Value, cfg: &ServerConfig) -> Result<S
             let report = collection_runner::run_collection_file(&ws, rel, active_env).await?;
             serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
         }
+        "load_test" => load_cli::call_tool(args, cfg).await,
         "create_draft" => {
             require_writable(cfg, name)?;
             let ws = resolve_workspace(args, cfg)?;
@@ -576,9 +587,43 @@ mod tests {
         assert_eq!(tool["inputSchema"]["required"], json!(["steps"]));
         assert_eq!(tool["inputSchema"]["properties"]["live_hosts"]["type"], "array");
 
-        let ro = ServerConfig { default_workspace: None, read_only: true };
+        let ro = ServerConfig { read_only: true, ..Default::default() };
         let (is_error, text) = call("record_app", json!({ "steps": [{ "action": "send" }] }), &ro).await;
         assert!(is_error && text.contains("--read-only"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn load_test_stays_within_its_limits() {
+        let dir = std::env::temp_dir().join(format!("bid_hero_mcp_load_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("here.http"), "### A\nGET http://127.0.0.1:9/a\n").unwrap();
+        fs::write(dir.join("far.http"), "### A\nGET https://api.example.com/a\n").unwrap();
+        fs::write(dir.join("long.http"), "# @load duration = 5m\n\n### A\nGET http://127.0.0.1:9/a\n").unwrap();
+        let cfg = ServerConfig { default_workspace: Some(dir.clone()), ..Default::default() };
+        let allowed = ServerConfig { load_hosts: load_cli::hosts_from_env(" api.example.com, "), ..cfg.clone() };
+        let read_only = ServerConfig { read_only: true, ..cfg.clone() };
+
+        let cases = [
+            (&cfg, json!({ "rel_file": "far.http" }), "BIDHERO_LOAD_HOSTS"),
+            (&cfg, json!({ "rel_file": "far.http", "allow_hosts": ["api.example.com"] }), "BIDHERO_LOAD_HOSTS"),
+            // Passes the host check, so it fails on the next one. Nothing is sent.
+            (&allowed, json!({ "rel_file": "far.http", "users": 101 }), "at most 100 users"),
+            (&cfg, json!({ "rel_file": "here.http", "duration_s": 50, "ramp_s": 11 }), "at most 100 users"),
+            (&cfg, json!({ "rel_file": "long.http" }), "at most 100 users"),
+            (&cfg, json!({ "rel_file": "here.http", "users": -1 }), "users must be"),
+            (&read_only, json!({ "rel_file": "here.http" }), "--read-only"),
+        ];
+        for (cfg, args, expected) in cases {
+            let (is_error, text) = call("load_test", args.clone(), cfg).await;
+            assert!(is_error && text.contains(expected), "{args}: {text}");
+        }
+
+        let args = json!({ "rel_file": "here.http", "users": 1, "duration_s": 1 });
+        let (is_error, text) = call("load_test", args, &cfg).await;
+        let report: Value = serde_json::from_str(&text).expect(&text);
+        assert!(!is_error);
+        assert_eq!((&report["passed"], &report["failures"][0]["kind"]), (&json!(false), &json!("connection failed")));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -600,7 +645,7 @@ mod tests {
 
         let rw_cfg = ServerConfig {
             default_workspace: Some(dir.clone()),
-            read_only: false,
+            ..Default::default()
         };
 
         let call_curl = json!({
@@ -638,6 +683,7 @@ mod tests {
         let ro_cfg = ServerConfig {
             default_workspace: Some(dir.clone()),
             read_only: true,
+            ..Default::default()
         };
         let blocked = handle_jsonrpc_line(&call_curl.to_string(), &ro_cfg)
             .await

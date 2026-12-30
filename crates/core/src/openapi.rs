@@ -101,6 +101,7 @@ pub fn import_openapi_spec(workspace_root: &Path, raw_spec: &str) -> Result<Vec<
         let doc = ParsedHttpFile {
             file_vars: vars,
             collection_auth: vec![],
+            load: Vec::new(),
             requests,
         };
         let content = serialize_http_file(&doc);

@@ -66,6 +66,8 @@ export interface ParsedRequest {
 export interface ParsedHttpFile {
   file_vars: Record<string, string>;
   collection_auth?: [string, string][];
+  /** `# @load name = value` settings, kept as written. */
+  load?: [string, string][];
   requests: ParsedRequest[];
 }
 
@@ -142,4 +144,52 @@ export interface FormFieldRow {
   key: string;
   kind: "text" | "file";
   value: string;
+}
+
+/** What a started load test will do, with all variables filled in. */
+export interface LoadPlan {
+  ramp_s: number;
+  duration_s: number;
+  max_p95_ms: number | null;
+}
+
+export interface LoadTimes {
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  max_ms: number;
+}
+
+export interface LoadStep {
+  index: number;
+  name: string;
+  requests: number;
+  failed: number;
+  times: LoadTimes | null;
+}
+
+export interface LoadProgress {
+  elapsed_s: number;
+  total_s: number;
+  requests_per_second: number;
+  errors_percent: number;
+  times: LoadTimes | null;
+  steps: LoadStep[];
+  /** Null during the ramp. */
+  last_second: { requests: number; requests_per_second: number; p95_ms: number | null } | null;
+}
+
+export interface LoadReport {
+  passed: boolean;
+  duration_s: number;
+  requests: number;
+  requests_per_second: number;
+  errors_percent: number;
+  times: LoadTimes | null;
+  failures: { kind: string; count: number }[];
+  steps: LoadStep[];
+  checks: { name: string; actual: number | null; limit: number; passed: boolean }[];
+  cut_off: number;
+  stopped_early: boolean;
+  warnings: string[];
 }

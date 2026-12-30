@@ -25,6 +25,8 @@ hmac = "0.12"
 md-5 = "0.10"
 hex = "0.4"
 chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+hdrhistogram = { version = "7", default-features = false }
 boa_engine = { version = "0.22", default-features = false }
 
 # libwebp is C code; unoptimized it cannot keep up with a recording in `tauri dev`.

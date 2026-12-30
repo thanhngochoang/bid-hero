@@ -6,6 +6,7 @@ pub mod env;
 pub mod external_import;
 pub mod git;
 pub mod http_file;
+pub mod load;
 pub mod mock_server;
 pub mod openapi;
 pub mod recording;

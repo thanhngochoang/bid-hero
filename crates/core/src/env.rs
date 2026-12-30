@@ -154,26 +154,12 @@ pub fn interpolate(input: &str, vars: &HashMap<String, String>) -> String {
         result = result.replace("{{$timestamp}}", &ts.to_string());
     }
     if result.contains("{{$guid}}") || result.contains("{{$uuid}}") {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let guid = format!(
-            "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
-            (nanos & 0xffff_ffff) as u32,
-            ((nanos >> 32) & 0xffff) as u16,
-            ((nanos >> 48) & 0x0fff) as u16,
-            ((nanos >> 60) & 0x0fff) as u16,
-            (nanos ^ 0x5a5a_a5a5_1234) & 0xffff_ffff_ffff
-        );
+        let guid = uuid::Uuid::new_v4().to_string();
         result = result.replace("{{$guid}}", &guid).replace("{{$uuid}}", &guid);
     }
     if result.contains("{{$randomInt}}") {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| (d.subsec_nanos() % 10000) as u32)
-            .unwrap_or(42);
-        result = result.replace("{{$randomInt}}", &nanos.to_string());
+        let number = uuid::Uuid::new_v4().as_u128() as u32 % 10000;
+        result = result.replace("{{$randomInt}}", &number.to_string());
     }
     result
 }
@@ -181,6 +167,28 @@ pub fn interpolate(input: &str, vars: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guids_made_at_the_same_time_differ() {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..2000).map(|_| interpolate("{{$uuid}}", &HashMap::new())).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
+        assert!(all.iter().all(|id| id.len() == 36 && id.as_bytes()[14] == b'4'), "{}", all[0]);
+    }
+
+    #[test]
+    fn random_ints_are_spread_out() {
+        let seen: BTreeSet<String> =
+            (0..200).map(|_| interpolate("{{$randomInt}}", &HashMap::new())).collect();
+        assert!(seen.len() > 150, "{} different values", seen.len());
+        assert!(seen.iter().all(|n| n.parse::<u32>().unwrap() < 10000));
+    }
 
     #[test]
     fn private_env_overrides_shared_and_interpolates() {

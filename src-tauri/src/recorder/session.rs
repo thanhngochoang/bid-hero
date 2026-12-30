@@ -4,7 +4,10 @@ use super::{
     capture::{self, Size},
     clip::{ClipWriter, Frame},
 };
-use crate::recording_state::{Busy, RecordingState};
+use crate::{
+    load_test::LoadState,
+    recording_state::{Busy, RecordingState},
+};
 use http_client_core::{
     mock_server,
     recording::{
@@ -54,6 +57,9 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     let state = app.state::<RecordingState>();
     let _window = state.window.try_lock().map_err(|_| "BidHero is busy with another recording or agent action")?;
     let _busy: Busy = state.try_begin()?;
+    if app.state::<LoadState>().is_running() {
+        return Err("A load test is running in BidHero".into());
+    }
     let window = app
         .get_webview_window("main")
         .ok_or("The BidHero window is not open")?;
