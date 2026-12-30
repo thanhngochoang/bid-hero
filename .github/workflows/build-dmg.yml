@@ -5,15 +5,14 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
-  release:
-    types: [created]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag (e.g. v1.0.1). Leave empty to only build artifacts without creating a Release."
-        required: false
-        type: string
-        default: ""
+      release:
+        description: "New version. auto: from the commits since the last release. none: only build installers."
+        required: true
+        type: choice
+        options: [auto, patch, minor, major, none]
+        default: auto
       draft:
         description: "Create GitHub Release as draft"
         required: false
@@ -21,7 +20,8 @@ on:
         default: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # With the event name, so a merge does not cancel a running release.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
@@ -62,10 +62,52 @@ jobs:
       - name: Run core unit tests
         run: cargo test -p http-client-core
 
+  version:
+    name: Raise the version
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.release != 'none'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.raise.outputs.tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Commit, tag, and create the GitHub Release
+        id: raise
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ inputs.release }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main"
+            exit 1
+          fi
+          tag="v$(node scripts/release.mjs "$LEVEL" --notes "$RUNNER_TEMP/notes.md")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: release $tag"
+          git tag "$tag"
+          git push --atomic origin HEAD:main "$tag"
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft="$DRAFT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build & Release (${{ matrix.artifact_name }})
-    needs: test
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: [test, version]
+    # Also without a new version, which skips that job.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.test.result == 'success' && needs.version.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +136,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.tag || github.sha }}
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -128,19 +172,12 @@ jobs:
           path: ${{ matrix.artifact_paths }}
           if-no-files-found: error
 
-      - name: Attach installers to GitHub Release (on Release event)
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.release.tag_name }}
-          draft: ${{ github.event.release.draft }}
-          files: ${{ matrix.artifact_paths }}
-
-      - name: Create Draft Release & attach installers (on manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ inputs.tag }}
-          draft: ${{ inputs.draft }}
-          generate_release_notes: true
-          files: ${{ matrix.artifact_paths }}
+      - name: Attach installers to the GitHub Release
+        if: needs.version.outputs.tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          FILES: ${{ matrix.artifact_paths }}
+        # $FILES is unquoted, so the shell finds the files.
+        run: gh release upload "$TAG" --clobber $FILES
