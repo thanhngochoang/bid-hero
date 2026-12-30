@@ -142,13 +142,18 @@ async fn can_be_stopped_early() {
     let ws = TempWorkspace::new("load-stop");
     let test = prepare(&ws, &get(&server), target(&[("users", "2")])).unwrap();
     let (stop, stopped) = watch::channel(false);
+    let requests = server.requests.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The third request of two users comes after a complete one, however slow the computer is.
+        while requests.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         stop.send_replace(true);
     });
     let begin = Instant::now();
     let report = test.run(stopped, |_| {}).await.unwrap();
-    assert!(begin.elapsed() < Duration::from_secs(2));
+    // The test itself would take 30 seconds.
+    assert!(begin.elapsed() < Duration::from_secs(15));
     assert!(report.stopped_early && !report.passed && report.requests > 0, "{report:?}");
 }
 

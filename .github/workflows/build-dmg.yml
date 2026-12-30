@@ -31,6 +31,8 @@ jobs:
   test:
     name: Test (Frontend & Rust Core)
     runs-on: ubuntu-22.04
+    # A test that hangs would otherwise run for 6 hours.
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
