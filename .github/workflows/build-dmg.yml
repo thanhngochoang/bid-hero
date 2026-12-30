@@ -154,8 +154,6 @@ jobs:
               target/release/bundle/deb/*.deb
 
     runs-on: ${{ matrix.platform }}
-    env:
-      CARGO_HOME: ${{ github.workspace }}/.cargo-home
 
     steps:
       - name: Checkout repository
@@ -186,7 +184,8 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # Compiled code differs between platforms, so each one keeps its own.
+      # Compiled code differs between platforms, so each one keeps its own. CARGO_HOME must stay
+      # outside the workspace: this action takes crates inside it for our own code and drops them.
       - name: Compiled dependencies of this platform
         uses: Swatinem/rust-cache@v2
         with:
@@ -201,6 +200,15 @@ jobs:
             .cargo-home/registry/cache
           key: cargo-sources-${{ hashFiles('release-files/Cargo.lock') }}
           enableCrossOsArchive: true
+
+      - name: Give the shared crates to Cargo
+        shell: bash
+        run: |
+          if [ -d .cargo-home/registry ]; then
+            mkdir -p "$CARGO_HOME/registry"
+            cp -R .cargo-home/registry/. "$CARGO_HOME/registry/"
+            rm -rf .cargo-home
+          fi
 
       - name: Install frontend dependencies
         run: npm ci
