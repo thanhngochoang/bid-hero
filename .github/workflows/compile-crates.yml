@@ -1,0 +1,70 @@
+name: Compile Crates for Releases
+
+# Compiles the crates before anybody starts a release, so that a release only has to compile our
+# own code. Caches made on main are the only ones that a release can read.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - .github/workflows/compile-crates.yml
+  schedule:
+    # A new Rust version needs a new cache, and GitHub deletes caches that nobody read for 7 days.
+    - cron: "0 3 * * 1,4"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  compile:
+    name: Compile (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same as in build-dmg.yml.
+        platform: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Compiled dependencies of this platform
+        id: crates
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          # The same as in build-dmg.yml, which reads this cache.
+          shared-key: build
+
+      - name: Install Linux dependencies
+        if: steps.crates.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Setup Node.js
+        if: steps.crates.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        if: steps.crates.outputs.cache-hit != 'true'
+        run: npm ci
+
+      # With the Tauri CLI, because it chooses the features that the crates are compiled with.
+      - name: Compile
+        if: steps.crates.outputs.cache-hit != 'true'
+        run: npm run tauri build -- --no-bundle

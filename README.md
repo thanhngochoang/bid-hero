@@ -284,6 +284,8 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 
 To release, open **Actions > CI & Release Builds > Run workflow** on `main`. Nobody types a version: `auto` reads the commits since the last tag and raises the major version for `type!:`, the minor for `feat:`, and otherwise the patch. The workflow downloads the crates once for all platforms and builds the installers, whose names have the version. Only when all of them are built does it commit the version to `Cargo.toml`, the only place that has it, move **Unreleased** in the changelog under it, tag, and create the GitHub Release. A failed or cancelled run changes nothing. Choose `none` to build installers only. `node scripts/release.mjs` does the file changes on your computer.
 
+[`compile-crates.yml`](.github/workflows/compile-crates.yml) compiles the crates for each platform when dependencies change on `main`, and twice a week for new Rust versions. A release then only compiles BidHero itself. After changing dependencies, wait for that workflow before you release, or the release compiles the changed crates too.
+
 ### Website
 
 The [website](https://thanhngochoang.github.io/bid-hero/) is the static page in [`site/`](site/). [`pages.yml`](.github/workflows/pages.yml) publishes it to GitHub Pages when `site/` changes on `main`.
