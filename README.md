@@ -282,7 +282,7 @@ GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
 - **Linux (`ubuntu-22.04`)**: `.deb`
 
-To release, open **Actions > CI & Release Builds > Run workflow** on `main`. Nobody types a version: `auto` reads the commits since the last tag and raises the major version for `type!:`, the minor for `feat:`, and otherwise the patch. The workflow writes it to `Cargo.toml`, the only place that has it, moves **Unreleased** in the changelog under it, commits, tags, and creates the GitHub Release with the installers. Choose `none` to build installers only. `node scripts/release.mjs` does the file changes on your computer.
+To release, open **Actions > CI & Release Builds > Run workflow** on `main`. Nobody types a version: `auto` reads the commits since the last tag and raises the major version for `type!:`, the minor for `feat:`, and otherwise the patch. The workflow downloads the crates once for all platforms and builds the installers, whose names have the version. Only when all of them are built does it commit the version to `Cargo.toml`, the only place that has it, move **Unreleased** in the changelog under it, tag, and create the GitHub Release. A failed or cancelled run changes nothing. Choose `none` to build installers only. `node scripts/release.mjs` does the file changes on your computer.
 
 ### Website
 

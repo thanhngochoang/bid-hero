@@ -1,5 +1,6 @@
 // Raises the version for a release: `node scripts/release.mjs [auto|patch|minor|major] [--notes <file>]`.
 // Changes Cargo.toml, Cargo.lock, and CHANGELOG.md, and prints the new version. Commits nothing.
+// `current` only prints the version.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -59,6 +60,7 @@ function main(args) {
 
   const cargoToml = readFileSync("Cargo.toml", "utf8");
   const current = versionIn(cargoToml);
+  if (level === "current") return console.log(current);
   const tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*");
   if (tag !== `v${current}`) throw new Error(`The last tag is ${tag}, but Cargo.toml says ${current}`);
   const messages = git("log", "--no-merges", "--format=%B%x00", `${tag}..HEAD`).split("\0").map((m) => m.trim()).filter(Boolean);

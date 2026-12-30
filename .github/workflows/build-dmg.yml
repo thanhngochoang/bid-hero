@@ -62,15 +62,15 @@ jobs:
       - name: Run core unit tests
         run: cargo test -p http-client-core
 
-  version:
-    name: Raise the version
-    needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.release != 'none'
+  # What all platforms need, made once: the new version and the source of every crate.
+  prepare:
+    name: Prepare version & Cargo cache
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-home
     outputs:
-      tag: ${{ steps.raise.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -83,61 +83,91 @@ jobs:
         with:
           node-version: 22
 
-      - name: Commit, tag, and create the GitHub Release
-        id: raise
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Only changes files. The publish job commits them once every installer is built.
+      - name: Work out the version
+        id: version
         env:
-          GH_TOKEN: ${{ github.token }}
           LEVEL: ${{ inputs.release }}
-          DRAFT: ${{ inputs.draft }}
         run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
+          mkdir release-files
+          if [ "$LEVEL" = none ]; then
+            version="$(node scripts/release.mjs current)-${GITHUB_SHA::7}"
+          elif [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::Releases are made from main"
             exit 1
+          else
+            version="$(node scripts/release.mjs "$LEVEL" --notes release-files/notes.md)"
           fi
-          tag="v$(node scripts/release.mjs "$LEVEL" --notes "$RUNNER_TEMP/notes.md")"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore: release $tag"
-          git tag "$tag"
-          git push --atomic origin HEAD:main "$tag"
-          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --draft="$DRAFT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cp Cargo.toml Cargo.lock CHANGELOG.md release-files/
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Share the version with the other jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release-files/
+          if-no-files-found: error
+
+      - name: Shared Cargo cache
+        uses: actions/cache@v6
+        with:
+          # In the workspace, so the path is the same on every platform.
+          path: |
+            .cargo-home/registry/index
+            .cargo-home/registry/cache
+          key: cargo-sources-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-sources-
+          enableCrossOsArchive: true
+
+      # Without --target, this gets the crates for all platforms.
+      - name: Download crates
+        run: cargo fetch --locked
 
   build:
-    name: Build & Release (${{ matrix.artifact_name }})
-    needs: [test, version]
-    # Also without a new version, which skips that job.
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.test.result == 'success' && needs.version.result != 'failure' }}
+    name: Build (${{ matrix.os }}, ${{ needs.prepare.outputs.version }})
+    needs: [test, prepare]
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
-            artifact_name: BidHero-macOS
+            os: macOS
             bundles: dmg
             artifact_paths: |
               target/release/bundle/dmg/*.dmg
           - platform: windows-latest
-            artifact_name: BidHero-Windows
+            os: Windows
             bundles: msi,nsis
             artifact_paths: |
               target/release/bundle/msi/*.msi
               target/release/bundle/nsis/*.exe
           - platform: ubuntu-22.04
-            artifact_name: BidHero-Linux
+            os: Linux
             bundles: deb
             artifact_paths: |
               target/release/bundle/deb/*.deb
 
     runs-on: ${{ matrix.platform }}
-    permissions:
-      contents: write
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-home
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Get the version
+        uses: actions/download-artifact@v8
         with:
-          ref: ${{ needs.version.outputs.tag || github.sha }}
+          name: release-files
+          path: release-files
+
+      - name: Use the version
+        shell: bash
+        run: cp release-files/Cargo.toml release-files/Cargo.lock .
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -154,10 +184,21 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust cache
+      # Compiled code differs between platforms, so each one keeps its own.
+      - name: Compiled dependencies of this platform
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          cache-on-failure: true
+
+      - name: Shared Cargo cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .cargo-home/registry/index
+            .cargo-home/registry/cache
+          key: cargo-sources-${{ hashFiles('release-files/Cargo.lock') }}
+          enableCrossOsArchive: true
 
       - name: Install frontend dependencies
         run: npm ci
@@ -165,19 +206,63 @@ jobs:
       - name: Build Tauri bundle
         run: npm run tauri build -- --bundles ${{ matrix.bundles }}
 
+      - name: Check that the file names have the version
+        shell: bash
+        env:
+          FILES: ${{ matrix.artifact_paths }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        # $FILES is unquoted, so the shell finds the files.
+        run: |
+          for file in $FILES; do
+            case "$file" in
+              *"_${VERSION%%-*}_"*) echo "$file" ;;
+              *) echo "::error::$file does not have version ${VERSION%%-*} in its name"; exit 1 ;;
+            esac
+          done
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact_name }}
+          name: BidHero-${{ needs.prepare.outputs.version }}-${{ matrix.os }}
           path: ${{ matrix.artifact_paths }}
           if-no-files-found: error
 
-      - name: Attach installers to the GitHub Release
-        if: needs.version.outputs.tag
-        shell: bash
+  # Last, so a failed or cancelled build leaves no commit, tag, or empty release behind.
+  publish:
+    name: Publish ${{ needs.prepare.outputs.version }}
+    needs: [prepare, build]
+    if: inputs.release != 'none'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Get the installers and the version
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Commit, tag, and create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          FILES: ${{ matrix.artifact_paths }}
-        # $FILES is unquoted, so the shell finds the files.
-        run: gh release upload "$TAG" --clobber $FILES
+          DRAFT: ${{ inputs.draft }}
+          TAG: v${{ needs.prepare.outputs.version }}
+          ARTIFACTS: ${{ runner.temp }}/artifacts
+        run: |
+          mkdir "$ARTIFACTS/installers"
+          find "$ARTIFACTS"/BidHero-* -type f -exec mv {} "$ARTIFACTS/installers/" \;
+          cp "$ARTIFACTS"/release-files/{Cargo.toml,Cargo.lock,CHANGELOG.md} .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: release $TAG"
+          git tag "$TAG"
+          # Something may have been merged during the build.
+          git pull --no-rebase --no-edit origin main
+          git push --atomic origin HEAD:main "$TAG"
+          gh release create "$TAG" --verify-tag --title "$TAG" --draft="$DRAFT" \
+            --notes-file "$ARTIFACTS/release-files/notes.md" "$ARTIFACTS"/installers/*
