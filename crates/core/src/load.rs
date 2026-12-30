@@ -711,21 +711,13 @@ impl Run {
         response: ExecutionResult,
         stored: HashMap<String, String>,
     ) -> Result<HandlerOutcome, String> {
-        let slot = self.script_slots.clone().acquire_owned().await.map_err(|e| e.to_string())?;
         let run = self.clone();
-        let running = tokio::task::spawn_blocking(move || {
-            // Given back when the script ends, even if nobody waits for it any more.
-            let _slot = slot;
+        let script = move || {
             run_response_handler(run.test.steps[step].script().unwrap_or_default(), &response, &stored)
-        });
-        let name = self.test.steps[step].name();
-        match tokio::time::timeout(MAX_SCRIPT_TIME, running).await {
-            Ok(done) => done.map_err(|e| format!("{name}: its > {{% %}} script crashed: {e}")),
-            Err(_) => Err(format!(
-                "{name}: its > {{% %}} script ran for more than {} seconds, so the test was stopped",
-                MAX_SCRIPT_TIME.as_secs()
-            )),
-        }
+        };
+        run_blocking(&self.script_slots, MAX_SCRIPT_TIME, script)
+            .await
+            .map_err(|e| format!("{}: its > {{% %}} script {e}", self.test.steps[step].name()))
     }
 
     /// Wait for the end of the test. Returns whether it was stopped before its time.
@@ -926,6 +918,25 @@ impl Counts {
     }
 }
 
+/// Run `work`, which cannot be interrupted, on its own thread once a slot is free. Waits for it no
+/// longer than `limit`.
+async fn run_blocking<T: Send + 'static>(
+    slots: &Arc<Semaphore>,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let slot = slots.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+    let running = tokio::task::spawn_blocking(move || {
+        // Given back when the work ends, even if nobody waits for it any more.
+        let _slot = slot;
+        work()
+    });
+    match tokio::time::timeout(limit, running).await {
+        Ok(done) => done.map_err(|e| format!("crashed: {e}")),
+        Err(_) => Err(format!("ran for more than {} seconds, so the test was stopped", limit.as_secs())),
+    }
+}
+
 /// How many scripts may run at once.
 fn script_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1)
@@ -1017,6 +1028,52 @@ mod tests {
         let mut plan = LoadPlan::default();
         settings.iter().try_for_each(|(name, value)| plan.set(name, value))?;
         Ok(plan)
+    }
+
+    /// Stands in for a stuck script: it uses no processor time and ends when the sender is dropped.
+    fn stuck() -> (std::sync::mpsc::Sender<()>, impl FnOnce() + Send + 'static) {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let work = move || {
+            let _ = wait.recv();
+        };
+        (release, work)
+    }
+
+    #[tokio::test]
+    async fn a_stuck_script_is_not_waited_for_and_keeps_its_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (release, work) = stuck();
+        let error = run_blocking(&slots, Duration::ZERO, work).await.unwrap_err();
+        assert_eq!(error, "ran for more than 0 seconds, so the test was stopped");
+        assert_eq!(slots.available_permits(), 0);
+
+        drop(release);
+        assert_eq!(run_blocking(&slots, MAX_SCRIPT_TIME, || 7).await, Ok(7));
+    }
+
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_script() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (release, work) = stuck();
+        let user = tokio::spawn({
+            let slots = slots.clone();
+            async move { run_blocking(&slots, MAX_SCRIPT_TIME, work).await }
+        });
+        while slots.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        user.abort();
+        assert!(user.await.unwrap_err().is_cancelled());
+        assert_eq!(slots.available_permits(), 0);
+        drop(release);
+    }
+
+    #[tokio::test]
+    async fn a_crashed_script_is_an_error_and_frees_its_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let error = run_blocking(&slots, MAX_SCRIPT_TIME, || panic!("no")).await.map(|()| ()).unwrap_err();
+        assert!(error.starts_with("crashed: "), "{error}");
+        assert_eq!(slots.available_permits(), 1);
     }
 
     #[test]
