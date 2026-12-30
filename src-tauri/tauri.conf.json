@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "BidHero",
-  "version": "1.0.1",
   "identifier": "com.local.bidhero",
   "build": {
     "beforeDevCommand": "npm run dev",

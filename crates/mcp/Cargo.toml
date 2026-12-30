@@ -1,6 +1,6 @@
 [package]
 name = "bid-hero-mcp"
-version = "1.0.1"
+version.workspace = true
 edition = "2021"
 license = "Apache-2.0"
 description = "MCP (Model Context Protocol) stdio server for BidHero: let AI agents inspect, generate, and run .http API collections offline."

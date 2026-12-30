@@ -276,11 +276,13 @@ Requests to exactly those hosts are really sent, so a `POST` or `DELETE` changes
 
 ## CI / Cross-Platform Releases
 
-GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.yml)) automatically builds installers for all three desktop platforms on push to `main` / `master`, tag push (`v*`), or manual `workflow_dispatch`:
+GitHub Actions ([`.github/workflows/build-dmg.yml`](.github/workflows/build-dmg.yml)) runs the tests for every pull request and push to `main`, and builds the installers when you run it by hand:
 
 - **macOS (`macos-latest`)**: `.dmg`
 - **Windows (`windows-latest`)**: `.msi`, `.exe` (NSIS)
 - **Linux (`ubuntu-22.04`)**: `.deb`
+
+To release, open **Actions > CI & Release Builds > Run workflow** on `main`. Nobody types a version: `auto` reads the commits since the last tag and raises the major version for `type!:`, the minor for `feat:`, and otherwise the patch. The workflow writes it to `Cargo.toml`, the only place that has it, moves **Unreleased** in the changelog under it, commits, tags, and creates the GitHub Release with the installers. Choose `none` to build installers only. `node scripts/release.mjs` does the file changes on your computer.
 
 ### Website
 
