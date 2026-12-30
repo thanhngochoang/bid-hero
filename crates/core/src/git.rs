@@ -37,7 +37,7 @@ pub struct GitChangedFile {
 }
 
 pub fn get_git_info(repo: &Path) -> GitRepoInfo {
-    let is_git = run_git(repo, &["rev-parse", "--is-inside-work-tree"])
+    let is_git = read_git(repo, &["rev-parse", "--is-inside-work-tree"])
         .map(|s| s.trim() == "true")
         .unwrap_or(false);
 
@@ -45,26 +45,26 @@ pub fn get_git_info(repo: &Path) -> GitRepoInfo {
         return GitRepoInfo::default();
     }
 
-    let (ahead, behind) = run_git(repo, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+    let (ahead, behind) = read_git(repo, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
         .map(|s| parse_ahead_behind(&s))
         .unwrap_or((0, 0));
 
-    let changed_count = run_git(repo, &["status", "--porcelain"])
+    let changed_count = git_status(repo)
         .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
         .unwrap_or(0);
 
     GitRepoInfo {
         is_git_repo: true,
-        branch: run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        branch: read_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
             .map(|s| s.trim().to_string())
             .unwrap_or_default(),
-        user_name: run_git(repo, &["config", "user.name"])
+        user_name: read_git(repo, &["config", "user.name"])
             .map(|s| s.trim().to_string())
             .unwrap_or_default(),
-        user_email: run_git(repo, &["config", "user.email"])
+        user_email: read_git(repo, &["config", "user.email"])
             .map(|s| s.trim().to_string())
             .unwrap_or_default(),
-        remote_url: run_git(repo, &["config", "--get", "remote.origin.url"])
+        remote_url: read_git(repo, &["config", "--get", "remote.origin.url"])
             .map(|s| s.trim().to_string())
             .unwrap_or_default(),
         ahead,
@@ -82,9 +82,9 @@ pub fn get_request_author_meta(
 ) -> Option<RequestAuthorMeta> {
     let line_num = start_line + 1;
     let range_arg = format!("{line_num},{line_num}:{rel_file}");
-    if let Ok(out) = run_git(
+    if let Ok(out) = read_git(
         repo,
-        &["log", "-n", "1", "--format=%an|%ae|%ar", "-L", &range_arg],
+        &["log", "-n", "1", "--no-textconv", "--no-ext-diff", "--format=%an|%ae|%ar", "-L", &range_arg],
     ) {
         if let Some(first_line) = out.lines().next() {
             if let Some(meta) = parse_author_line(first_line) {
@@ -93,9 +93,9 @@ pub fn get_request_author_meta(
         }
     }
 
-    if let Ok(out) = run_git(
+    if let Ok(out) = read_git(
         repo,
-        &["log", "-n", "1", "--format=%an|%ae|%ar", "--", rel_file],
+        &["log", "-n", "1", "--no-textconv", "--no-ext-diff", "--format=%an|%ae|%ar", "--", rel_file],
     ) {
         if let Some(meta) = parse_author_line(&out) {
             return Some(meta);
@@ -155,7 +155,20 @@ pub fn get_git_changes(repo: &Path) -> Result<Vec<GitChangedFile>, String> {
 }
 
 pub fn git_status(repo: &Path) -> Result<String, String> {
-    run_git(repo, &["status", "--porcelain"])
+    let mut settings = Vec::new();
+    for filter in local_filters(repo) {
+        for (name, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+            settings.push((format!("filter.{filter}.{name}"), value));
+        }
+    }
+    // Not `-c`, which would end the name at a `=` inside it.
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), settings.len().to_string())];
+    for (i, (key, value)) in settings.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), key));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_string()));
+    }
+    // Changes inside a submodule are left out: its own configuration would apply there.
+    read_git_with(repo, &["status", "--porcelain", "--ignore-submodules=dirty"], &env)
 }
 
 pub fn git_pull(repo: &Path) -> Result<String, String> {
@@ -212,6 +225,68 @@ pub fn strip_conflict_markers_keep_both(content: &str) -> String {
     joined
 }
 
+/// Settings for every call. The folder may come from someone else, and `core.fsmonitor` names a
+/// program that any command runs. A bare repository can hide in a clone as ordinary files.
+const SAFE: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"];
+
+/// Read from the repository, without running any program that its configuration or hooks name.
+/// BidHero does this for every folder that is opened, before the user could look at it.
+fn read_git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    read_git_with(repo, args, &[])
+}
+
+fn read_git_with(repo: &Path, args: &[&str], more_env: &[(String, String)]) -> Result<String, String> {
+    let mut all = vec![
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "log.showSignature=false",
+        // Objects missing from a partial clone would be fetched with the repository's own settings.
+        "-c",
+        "protocol.allow=never",
+    ];
+    all.extend(args);
+    // Without optional locks, `status` does not write the index.
+    let mut env = vec![("GIT_OPTIONAL_LOCKS", "0"), ("GIT_NO_LAZY_FETCH", "1")];
+    env.extend(more_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    call_git(repo, &all, &env)
+}
+
+/// Filters that the repository itself defines. Those from the user's own settings, such as Git LFS, stay.
+fn local_filters(repo: &Path) -> Vec<String> {
+    let list = ["config", "--show-scope", "--name-only", "--null", "--get-regexp", r"^filter\."];
+    let out = call_git(repo, &list, &[]).unwrap_or_default();
+    let mut fields = out.split('\0');
+    let mut names = Vec::new();
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        let name = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')).map(|(name, _)| name.to_string());
+        if let Some(name) = name.filter(|n| !matches!(scope, "system" | "global") && !names.contains(n)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// For what the user asks for, such as a commit. Hooks and filters run, as they do in a terminal.
+fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    call_git(repo, args, &[])
+}
+
+fn call_git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(SAFE)
+        .args(args)
+        .envs(env.iter().copied())
+        .current_dir(repo)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,18 +314,5 @@ POST https://example.com/b
         assert_eq!(parse_ahead_behind("3\t1\n"), (3, 1));
         assert_eq!(parse_ahead_behind("0 0"), (0, 0));
         assert_eq!(parse_ahead_behind(""), (0, 0));
-    }
-}
-
-fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).to_string())
     }
 }

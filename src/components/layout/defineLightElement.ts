@@ -1,3 +1,5 @@
+import { raw, setHtml } from "../../utils/html";
+
 export function defineLightElement(tag: string, template: string) {
   if (customElements.get(tag)) return;
   customElements.define(
@@ -6,7 +8,7 @@ export function defineLightElement(tag: string, template: string) {
       connectedCallback() {
         if (this.dataset.mounted) return;
         this.dataset.mounted = "1";
-        this.innerHTML = template;
+        setHtml(this, raw(template));
       }
     }
   );

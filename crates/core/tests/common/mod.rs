@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod load_server;
+
 use std::{
     path::{Path, PathBuf},
     sync::{

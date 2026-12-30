@@ -55,7 +55,7 @@ const RECORDING_CALLS = new Set([
 ]);
 
 /** Changes that the end of a recording does not undo, or that could show values it does not mask. */
-const NOT_WHILE_RECORDING = /^(ws\.(open:|reload$)|settings\.theme$|layout\.)/;
+const NOT_WHILE_RECORDING = /^(ws\.(open:|reload$)|settings\.theme$|layout\.|load\.)/;
 
 /** Why an agent may not use this control, or null if it may. */
 export function refuseCode(code: string, { recording, ownEdits }: AgentContext): string | null {

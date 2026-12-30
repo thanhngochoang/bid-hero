@@ -41,6 +41,9 @@ pub struct ParsedHttpFile {
     pub file_vars: HashMap<String, String>,
     #[serde(default)]
     pub collection_auth: Vec<(String, String)>,
+    /// `# @load name = value` settings, as written.
+    #[serde(default)]
+    pub load: Vec<(String, String)>,
     pub requests: Vec<ParsedRequest>,
 }
 
@@ -48,6 +51,7 @@ pub struct ParsedHttpFile {
 pub fn parse_http_file(content: &str) -> ParsedHttpFile {
     let mut file_vars = HashMap::new();
     let mut collection_auth: Vec<(String, String)> = Vec::new();
+    let mut load = Vec::new();
     let mut requests = Vec::new();
 
     let lines: Vec<&str> = content.lines().collect();
@@ -77,6 +81,11 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
                     collection_auth.push((k.trim().to_string(), v.trim().to_string()));
                     continue;
                 }
+            }
+            if let Some(rest) = trimmed.strip_prefix("# @load ") {
+                let (k, v) = rest.split_once('=').unwrap_or((rest, ""));
+                load.push((k.trim().to_string(), v.trim().to_string()));
+                continue;
             }
             if let Some(rest) = trimmed.strip_prefix('@') {
                 if let Some((k, v)) = rest.split_once('=') {
@@ -122,6 +131,7 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
     ParsedHttpFile {
         file_vars,
         collection_auth,
+        load,
         requests,
     }
 }
@@ -130,7 +140,7 @@ pub fn parse_http_file(content: &str) -> ParsedHttpFile {
 pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
     let mut out = String::new();
 
-    if !file.file_vars.is_empty() || !file.collection_auth.is_empty() {
+    if !file.file_vars.is_empty() || !file.collection_auth.is_empty() || !file.load.is_empty() {
         let mut keys: Vec<&String> = file.file_vars.keys().collect();
         keys.sort();
         for k in keys {
@@ -140,6 +150,9 @@ pub fn serialize_http_file(file: &ParsedHttpFile) -> String {
         }
         for (k, v) in &file.collection_auth {
             out.push_str(&format!("# @collection-auth {k}: {v}\n"));
+        }
+        for (k, v) in &file.load {
+            out.push_str(&format!("# @load {k} = {v}\n"));
         }
         out.push('\n');
     }
@@ -416,6 +429,17 @@ fn parse_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_load_settings_when_saving() {
+        let src = "@baseUrl = http://localhost\n# @load users = 50\n# @load max-p95 = {{limit}}\n# @load ramp\n\n### A\nGET {{baseUrl}}/a\n";
+        let parsed = parse_http_file(src);
+        let expected = [("users", "50"), ("max-p95", "{{limit}}"), ("ramp", "")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(parsed.load, expected);
+        assert_eq!(parse_http_file(&serialize_http_file(&parsed)).load, expected);
+        assert_eq!(parsed.requests.len(), 1);
+    }
 
     #[test]
     fn parses_multiple_requests_and_protocols() {

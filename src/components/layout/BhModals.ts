@@ -210,6 +210,58 @@ defineLightElement(
     </div>
   </div>
 
+  <div id="loadModal" class="modal hidden">
+    <div class="modal-card load-card">
+      <div class="modal-header">
+        <h3 id="loadTitle">Load test</h3>
+        <button data-code="load.close" id="loadCloseBtn" class="icon-btn" type="button" title="Close and stop">✕</button>
+      </div>
+      <div class="load-form">
+        <div class="load-row">
+          <label class="load-field">Users<input data-code="load.users" id="loadUsers" class="input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" /></label>
+          <label class="load-field">Duration (s)<input data-code="load.duration" id="loadDuration" class="input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" /></label>
+          <label class="load-field">Ramp (s)<input data-code="load.ramp" id="loadRamp" class="input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" /></label>
+          <span id="loadEnv" class="meta-text"></span>
+        </div>
+        <div class="load-row">
+          <span>Fail when</span>
+          <label class="load-field">p95 is over (ms)<input data-code="load.max-p95" id="loadMaxP95" class="input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" /></label>
+          <label class="load-field">errors are over (%)<input data-code="load.max-errors" id="loadMaxErrors" class="input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" /></label>
+        </div>
+      </div>
+      <p id="loadError" class="ask-error" role="alert"></p>
+      <div class="modal-actions">
+        <button data-code="load.save" id="loadSaveBtn" class="btn btn-secondary" type="button">Save to file</button>
+        <button data-code="load.start" id="loadStartBtn" class="btn btn-primary" type="button">Start</button>
+        <button data-code="load.stop" id="loadStopBtn" class="btn btn-danger hidden" type="button">Stop</button>
+      </div>
+      <div id="loadResult" class="load-result hidden">
+        <div class="load-numbers">
+          <div><span>Requests/s</span><b id="loadRate">–</b></div>
+          <div><span>p95 (ms)</span><b id="loadP95">–</b></div>
+          <div><span>Failed</span><b id="loadErrors">–</b></div>
+          <div><span>Time</span><b id="loadTime">–</b></div>
+        </div>
+        <p id="loadVerdict" class="ask-message load-verdict" role="status"></p>
+        <p id="loadNote" class="meta-text load-note"></p>
+        <div class="load-charts">
+          <figure><figcaption>Requests each second</figcaption>
+            <div id="loadRateChart" class="chart"><svg role="img" aria-label="Requests each second"></svg><div class="chart-tip hidden"></div></div>
+          </figure>
+          <figure><figcaption id="loadP95Caption">p95 of each second (ms)</figcaption>
+            <div id="loadP95Chart" class="chart"><svg role="img" aria-label="95th percentile response time of each second, in milliseconds"></svg><div class="chart-tip hidden"></div></div>
+          </figure>
+        </div>
+        <div class="load-table">
+          <table>
+            <thead><tr><th>Request</th><th>Count</th><th>Failed</th><th>p50 (ms)</th><th>p95 (ms)</th></tr></thead>
+            <tbody id="loadSteps"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="mockModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-header">

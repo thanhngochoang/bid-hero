@@ -64,7 +64,7 @@ Codes stay the same between runs, so they can be used in scripts. Only controls 
 
 ## Left to the user
 
-Deleting, closing a workspace, Git pull, push, and conflict actions, saving Settings, browser sign-in, and anything that opens a system file dialog. `ask.discard` works only when every unsaved change was made by you. Ask the user to do these; do not look for another way.
+Deleting, closing a workspace, Git pull, push, and conflict actions, saving Settings (which also asks in a system dialog before it allows more), browser sign-in, and anything that opens a system file dialog. `ask.discard` works only when every unsaved change was made by you. Ask the user to do these; do not look for another way.
 
 Values from `http-client.private.env.json` show only their last 4 characters. Secrets typed into a `.http` file, and tokens a server returns, are **not** masked.
 

@@ -80,6 +80,7 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
         return Ok(ParsedHttpFile {
             file_vars: vars,
             collection_auth: vec![],
+            load: Vec::new(),
             requests,
         });
     }
@@ -102,6 +103,7 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
         return Ok(ParsedHttpFile {
             file_vars,
             collection_auth: vec![],
+            load: Vec::new(),
             requests,
         });
     }
@@ -143,6 +145,7 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
         return Ok(ParsedHttpFile {
             file_vars: HashMap::new(),
             collection_auth: vec![],
+            load: Vec::new(),
             requests,
         });
     }
@@ -200,6 +203,7 @@ pub fn parse_json_or_yaml_to_parsed_file(raw: &str) -> Result<ParsedHttpFile, St
     Ok(ParsedHttpFile {
         file_vars: HashMap::new(),
         collection_auth: vec![],
+        load: Vec::new(),
         requests,
     })
 }
@@ -213,6 +217,7 @@ pub fn parse_collection_for_path(file_path: Option<&str>, content: &str) -> Pars
         parse_json_or_yaml_to_parsed_file(content).unwrap_or_else(|_| ParsedHttpFile {
             file_vars: HashMap::new(),
             collection_auth: vec![],
+            load: Vec::new(),
             requests: vec![],
         })
     } else {
@@ -360,6 +365,7 @@ pub fn parse_bru_to_parsed_file(raw: &str) -> ParsedHttpFile {
     ParsedHttpFile {
         file_vars,
         collection_auth: vec![],
+        load: Vec::new(),
         requests: vec![ParsedRequest {
             index: 0,
             name: req_name,
@@ -853,6 +859,7 @@ fn write_grouped_collections(
         let parsed = ParsedHttpFile {
             file_vars: file_vars.clone(),
             collection_auth: vec![],
+            load: Vec::new(),
             requests,
         };
         let content = serialize_http_file(&parsed);

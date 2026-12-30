@@ -2,6 +2,7 @@ import "./components/layout";
 import { listen } from "@tauri-apps/api/event";
 import { refuseCall, refuseCode } from "./agent/policy";
 import { click, describePage, openMenu, pageState, showLabels, typeText } from "./agent/ui";
+import { html, raw, setHtml, type SafeHtml } from "./utils/html";
 import { invoke, runToQuiet, setGate } from "./utils/bridge";
 import type {
   AgentStep,
@@ -24,7 +25,6 @@ import {
   $,
   avatarHtml,
   buildUrlWithQuery,
-  escapeHtml,
   getVariantBaseName,
   interpolateText,
   normalizeEnvMap,
@@ -39,6 +39,7 @@ import { askDialog, askText, dismissDialog } from "./components/AskDialog";
 import { hideContextMenu, makeCtxBtn, makeCtxSep, showContextMenu } from "./components/ContextMenu";
 import { Dropdown } from "./components/Dropdown";
 import { renderKVTable as renderKVTableCore } from "./components/KVTable";
+import { closeLoadTest, openLoadTest, setupLoadTest } from "./components/LoadTest";
 import { attachDragOrClick } from "./components/PanelResizer";
 import { showToast } from "./components/Toast";
 
@@ -231,19 +232,15 @@ function resolveVarsMap(): Record<string, string> {
   return out;
 }
 
+/** The text with a colored span around each `{{variable}}`. */
+const markVariables = (text: string, cls: (key: string) => string) =>
+  text.split(/(\{\{[^}]+\}\})/).map((part, i) => (i % 2 ? html`<span class="${cls(part.slice(2, -2).trim())}">${part}</span>` : part));
+
 function renderUrlHighlight(rawUrl: string, vars: Record<string, string>) {
   const hl = document.getElementById("urlHighlight");
   if (!hl) return;
-  const escaped = rawUrl
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/\{\{([^}]+)\}\}/g, (full, key: string) => {
-      const k = key.trim();
-      const cls = k in vars ? "var-token-resolved" : "var-token-unresolved";
-      return `<span class="${cls}">${full}</span>`;
-    });
-  hl.innerHTML = escaped || " ";
+  const highlighted = markVariables(rawUrl, (key) => (key in vars ? "var-token-resolved" : "var-token-unresolved"));
+  setHtml(hl, html`${rawUrl ? highlighted : " "}`);
   hl.scrollLeft = urlInput.scrollLeft;
 }
 
@@ -258,12 +255,10 @@ function updateRequestPreview() {
   const resolvedUrl = interpolateText(req.url, vars);
 
   // Update hover tooltip HTML (highlight any remaining unresolved {{var}})
-  const escaped = resolvedUrl
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/(\{\{[^}]+\}\})/g, '<span class="url-unresolved">$1</span>');
-  urlPreviewTooltip.innerHTML = `<span class="url-preview-label">Resolved URL</span>${escaped}`;
+  setHtml(
+    urlPreviewTooltip,
+    html`<span class="url-preview-label">Resolved URL</span>${markVariables(resolvedUrl, () => "url-unresolved")}`
+  );
 
   // Update Right Panel "Request" tab preview
   const previewHeaders =
@@ -377,7 +372,7 @@ function renderFormBodyTable(req: ParsedRequest, mode: "form-data" | "urlencoded
   const table = $("formBodyTable");
   table.innerHTML = "";
   if (fields.length === 0) {
-    table.innerHTML = `<div class="empty-hint">No fields yet. Click + Add Field above.</div>`;
+    setHtml(table, html`<div class="empty-hint">No fields yet. Click + Add Field above.</div>`);
     return;
   }
 
@@ -401,7 +396,7 @@ function renderFormBodyTable(req: ParsedRequest, mode: "form-data" | "urlencoded
       const kindSel = document.createElement("select");
       kindSel.className = "select form-type-select";
       kindSel.dataset.code = `body-form.${idx}.kind`;
-      kindSel.innerHTML = `<option value="text">Text</option><option value="file">File</option>`;
+      setHtml(kindSel, html`<option value="text">Text</option><option value="file">File</option>`);
       kindSel.value = f.kind;
       kindSel.onchange = () => {
         fields[idx].kind = kindSel.value as "text" | "file";
@@ -569,7 +564,7 @@ function renderVarAutocomplete(el: HTMLInputElement | HTMLTextAreaElement) {
     btn.type = "button";
     btn.dataset.code = `suggest:${k}`;
     btn.className = "var-ac-item" + (idx === acSelected ? " active" : "");
-    btn.innerHTML = `<span class="var-ac-key">{{${k}}}</span><span class="var-ac-val">${v}</span>`;
+    setHtml(btn, html`<span class="var-ac-key">{{${k}}}</span><span class="var-ac-val">${v}</span>`);
     btn.onmousedown = (e) => {
       e.preventDefault();
       applyVarAutocomplete(k);
@@ -682,8 +677,17 @@ function dropFromEditor(reqIndex: number) {
 
 const responseEls = () =>
   [respStatus, respTime, respSize, responseBody, responseHeaders, $("responseTests"), $("respTestsBadge")];
-const captureResponse = () => responseEls().map((el) => ({ el, html: el.innerHTML, cls: el.className }));
-const emptyResponse = captureResponse().map(({ el, html }) => ({ el, html }));
+const captureResponse = () => responseEls().map((el) => ({ el, markup: raw(el.innerHTML), cls: el.className }));
+const emptyResponse = captureResponse().map(({ el, markup }) => ({ el, markup }));
+
+// Someone without a GitHub picture keeps their initials.
+document.addEventListener(
+  "error",
+  (e) => {
+    if (e.target instanceof HTMLImageElement && e.target.closest(".avatar")) e.target.remove();
+  },
+  true
+);
 
 /** Preview mode edits its documents in place, so there is never anything to save. */
 const hasUnsavedChanges = () =>
@@ -715,7 +719,7 @@ function closeEditor() {
   currentDoc = { file_vars: {}, collection_auth: [], requests: [] };
   savedDoc = JSON.stringify(currentDoc);
   editorClosed = true;
-  for (const { el, html } of emptyResponse) el.innerHTML = html;
+  for (const { el, markup } of emptyResponse) setHtml(el, markup);
   respStatus.className = "status-pill";
   renderVisualBuilder();
   renderSaveMenu();
@@ -867,17 +871,16 @@ function renderAuthFieldsInto(
     if (val) next.push([key, val]);
     onHeadersUpdated(next);
   };
-  const esc = (s: string) => s.replace(/"/g, "&quot;");
   const pid = (name: string) => `${idPrefix}_${name}`;
   const code = (name: string) => `${idPrefix}-auth.${name}`;
 
   if (mode === "bearer") {
     const token = authHeader ? authHeader[1].slice(7) : "";
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>Bearer Token</label>
-        <input data-code="${code("token")}" id="${pid("bearerInput")}" class="kv-input" type="text" value="${esc(token)}" placeholder="{{token}} or eyJ..." />
-      </div>`;
+        <input data-code="${code("token")}" id="${pid("bearerInput")}" class="kv-input" type="text" value="${token}" placeholder="{{token}} or eyJ..." />
+      </div>`);
     $<HTMLInputElement>(pid("bearerInput")).oninput = (e) => {
       const val = (e.target as HTMLInputElement).value;
       setHeader("Authorization", val ? `Bearer ${val}` : "");
@@ -895,15 +898,15 @@ function renderAuthFieldsInto(
         // ignore
       }
     }
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>Username</label>
-        <input data-code="${code("user")}" id="${pid("basicUser")}" class="kv-input" type="text" value="${esc(user)}" />
+        <input data-code="${code("user")}" id="${pid("basicUser")}" class="kv-input" type="text" value="${user}" />
       </div>
       <div class="field-group">
         <label>Password</label>
-        <input data-code="${code("password")}" id="${pid("basicPass")}" class="kv-input" type="password" value="${esc(pass)}" />
-      </div>`;
+        <input data-code="${code("password")}" id="${pid("basicPass")}" class="kv-input" type="password" value="${pass}" />
+      </div>`);
     const updateBasic = () => {
       const u = $<HTMLInputElement>(pid("basicUser")).value;
       const p = $<HTMLInputElement>(pid("basicPass")).value;
@@ -913,11 +916,11 @@ function renderAuthFieldsInto(
     $<HTMLInputElement>(pid("basicPass")).oninput = updateBasic;
   } else if (mode === "apikey") {
     const val = apiKeyHeader ? apiKeyHeader[1] : "";
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>X-API-Key</label>
-        <input data-code="${code("api-key")}" id="${pid("apiKeyInput")}" class="kv-input" type="text" value="${esc(val)}" placeholder="{{apiKey}}" />
-      </div>`;
+        <input data-code="${code("api-key")}" id="${pid("apiKeyInput")}" class="kv-input" type="text" value="${val}" placeholder="{{apiKey}}" />
+      </div>`);
     $<HTMLInputElement>(pid("apiKeyInput")).oninput = (e) => {
       setHeader("X-API-Key", (e.target as HTMLInputElement).value);
     };
@@ -929,35 +932,35 @@ function renderAuthFieldsInto(
     const scope = getH("x-oauth2-scope");
     const accessToken = getH("x-oauth2-access-token");
 
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>Auth URL (for PKCE Browser Login)</label>
-        <input data-code="${code("auth-url")}" id="${pid("oaAuthUrl")}" class="kv-input" type="text" value="${esc(authUrl)}" placeholder="https://auth.example.com/authorize" />
+        <input data-code="${code("auth-url")}" id="${pid("oaAuthUrl")}" class="kv-input" type="text" value="${authUrl}" placeholder="https://auth.example.com/authorize" />
       </div>
       <div class="field-group">
         <label>Token URL</label>
-        <input data-code="${code("token-url")}" id="${pid("oaTokenUrl")}" class="kv-input" type="text" value="${esc(tokenUrl)}" placeholder="https://auth.example.com/oauth/token" />
+        <input data-code="${code("token-url")}" id="${pid("oaTokenUrl")}" class="kv-input" type="text" value="${tokenUrl}" placeholder="https://auth.example.com/oauth/token" />
       </div>
       <div class="field-group">
         <label>Client ID</label>
-        <input data-code="${code("client-id")}" id="${pid("oaClientId")}" class="kv-input" type="text" value="${esc(clientId)}" placeholder="{{clientId}}" />
+        <input data-code="${code("client-id")}" id="${pid("oaClientId")}" class="kv-input" type="text" value="${clientId}" placeholder="{{clientId}}" />
       </div>
       <div class="field-group">
         <label>Client Secret (Client Credentials)</label>
-        <input data-code="${code("client-secret")}" id="${pid("oaClientSecret")}" class="kv-input" type="password" value="${esc(clientSecret)}" placeholder="{{clientSecret}}" />
+        <input data-code="${code("client-secret")}" id="${pid("oaClientSecret")}" class="kv-input" type="password" value="${clientSecret}" placeholder="{{clientSecret}}" />
       </div>
       <div class="field-group">
         <label>Scope</label>
-        <input data-code="${code("scope")}" id="${pid("oaScope")}" class="kv-input" type="text" value="${esc(scope)}" placeholder="read write" />
+        <input data-code="${code("scope")}" id="${pid("oaScope")}" class="kv-input" type="text" value="${scope}" placeholder="read write" />
       </div>
       <div class="field-group">
         <label>Access Token (auto-filled or cached)</label>
-        <input data-code="${code("access-token")}" id="${pid("oaAccessToken")}" class="kv-input" type="text" value="${esc(accessToken)}" placeholder="Auto-fetched on Send or click button below" />
+        <input data-code="${code("access-token")}" id="${pid("oaAccessToken")}" class="kv-input" type="text" value="${accessToken}" placeholder="Auto-fetched on Send or click button below" />
       </div>
       <div class="modal-actions" style="justify-content:flex-start;margin-top:4px">
         <button data-code="${code("fetch-token")}" id="${pid("oaFetchBtn")}" class="btn btn-secondary btn-xs" type="button">Get Client Token</button>
         <button data-code="${code("authorize")}" id="${pid("oaPkceBtn")}" class="btn btn-primary btn-xs" type="button">Authorize (PKCE)</button>
-      </div>`;
+      </div>`);
 
     $<HTMLInputElement>(pid("oaAuthUrl")).oninput = (e) => setHeader("X-OAuth2-Auth-Url", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("oaTokenUrl")).oninput = (e) => setHeader("X-OAuth2-Token-Url", (e.target as HTMLInputElement).value);
@@ -1004,15 +1007,15 @@ function renderAuthFieldsInto(
   } else if (mode === "digest") {
     const user = getH("x-digest-username");
     const pass = getH("x-digest-password");
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>Digest Username</label>
-        <input data-code="${code("user")}" id="${pid("digUser")}" class="kv-input" type="text" value="${esc(user)}" placeholder="username" />
+        <input data-code="${code("user")}" id="${pid("digUser")}" class="kv-input" type="text" value="${user}" placeholder="username" />
       </div>
       <div class="field-group">
         <label>Digest Password</label>
-        <input data-code="${code("password")}" id="${pid("digPass")}" class="kv-input" type="password" value="${esc(pass)}" placeholder="{{digestPass}}" />
-      </div>`;
+        <input data-code="${code("password")}" id="${pid("digPass")}" class="kv-input" type="password" value="${pass}" placeholder="{{digestPass}}" />
+      </div>`);
     $<HTMLInputElement>(pid("digUser")).oninput = (e) => setHeader("X-Digest-Username", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("digPass")).oninput = (e) => setHeader("X-Digest-Password", (e.target as HTMLInputElement).value);
   } else if (mode === "awssigv4") {
@@ -1022,34 +1025,34 @@ function renderAuthFieldsInto(
     const service = getH("x-aws-service") || "execute-api";
     const sessionToken = getH("x-aws-session-token");
 
-    container.innerHTML = `
+    setHtml(container, html`
       <div class="field-group">
         <label>Access Key ID</label>
-        <input data-code="${code("access-key")}" id="${pid("awsKey")}" class="kv-input" type="text" value="${esc(accessKey)}" placeholder="{{awsAccessKey}}" />
+        <input data-code="${code("access-key")}" id="${pid("awsKey")}" class="kv-input" type="text" value="${accessKey}" placeholder="{{awsAccessKey}}" />
       </div>
       <div class="field-group">
         <label>Secret Access Key</label>
-        <input data-code="${code("secret-key")}" id="${pid("awsSecret")}" class="kv-input" type="password" value="${esc(secretKey)}" placeholder="{{awsSecretKey}}" />
+        <input data-code="${code("secret-key")}" id="${pid("awsSecret")}" class="kv-input" type="password" value="${secretKey}" placeholder="{{awsSecretKey}}" />
       </div>
       <div class="field-group">
         <label>AWS Region</label>
-        <input data-code="${code("region")}" id="${pid("awsRegion")}" class="kv-input" type="text" value="${esc(region)}" placeholder="us-east-1" />
+        <input data-code="${code("region")}" id="${pid("awsRegion")}" class="kv-input" type="text" value="${region}" placeholder="us-east-1" />
       </div>
       <div class="field-group">
         <label>Service Name</label>
-        <input data-code="${code("service")}" id="${pid("awsService")}" class="kv-input" type="text" value="${esc(service)}" placeholder="execute-api" />
+        <input data-code="${code("service")}" id="${pid("awsService")}" class="kv-input" type="text" value="${service}" placeholder="execute-api" />
       </div>
       <div class="field-group">
         <label>Session Token (optional)</label>
-        <input data-code="${code("session-token")}" id="${pid("awsToken")}" class="kv-input" type="text" value="${esc(sessionToken)}" placeholder="{{awsSessionToken}}" />
-      </div>`;
+        <input data-code="${code("session-token")}" id="${pid("awsToken")}" class="kv-input" type="text" value="${sessionToken}" placeholder="{{awsSessionToken}}" />
+      </div>`);
     $<HTMLInputElement>(pid("awsKey")).oninput = (e) => setHeader("X-Aws-Access-Key", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("awsSecret")).oninput = (e) => setHeader("X-Aws-Secret-Key", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("awsRegion")).oninput = (e) => setHeader("X-Aws-Region", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("awsService")).oninput = (e) => setHeader("X-Aws-Service", (e.target as HTMLInputElement).value);
     $<HTMLInputElement>(pid("awsToken")).oninput = (e) => setHeader("X-Aws-Session-Token", (e.target as HTMLInputElement).value);
   } else {
-    container.innerHTML = `<div class="empty-hint">No authorization configured.</div>`;
+    setHtml(container, html`<div class="empty-hint">No authorization configured.</div>`);
   }
 }
 
@@ -1070,12 +1073,12 @@ function renderAuthPanel(req: ParsedRequest) {
     const statusText =
       colMode === "none"
         ? labelMap.none
-        : `Inheriting <b>${labelMap[colMode] || colMode}</b> from collection.`;
-    authFields.innerHTML = `
+        : html`Inheriting <b>${labelMap[colMode] || colMode}</b> from collection.`;
+    setHtml(authFields, html`
       <div class="runner-summary" style="justify-content:space-between">
         <span>${statusText}</span>
         <button data-code="req-auth.edit-collection" id="openColAuthFromReqBtn" class="btn btn-secondary btn-xs" type="button">Configure Collection Auth</button>
-      </div>`;
+      </div>`);
     $("openColAuthFromReqBtn").onclick = () => {
       if (activeNode) openCollectionAuthModal(activeNode);
       else showToast("Select a collection first");
@@ -1319,10 +1322,10 @@ function renderSidebarTree() {
 
   if (collections.length === 0) {
     const hint = treeUnreadable ? "This folder could not be read" : "No collections yet";
-    collectionsTree.innerHTML = `<div class="empty-hint">${hint}</div>`;
+    setHtml(collectionsTree, html`<div class="empty-hint">${hint}</div>`);
   }
   if (drafts.length === 0) {
-    draftsTree.innerHTML = `<div class="empty-hint">No drafts</div>`;
+    setHtml(draftsTree, html`<div class="empty-hint">No drafts</div>`);
   }
 
   for (const node of collections) {
@@ -1359,7 +1362,7 @@ function renderSidebarTree() {
     header.className = "collection-header";
     header.dataset.code = `tree.toggle:${node.file_path}`;
     const caret = isCollapsed ? "▸" : "▾";
-    header.innerHTML = `<span class="collection-title"><span class="col-caret">${caret}</span>📁 ${node.display_name}</span>`;
+    setHtml(header, html`<span class="collection-title"><span class="col-caret">${caret}</span>📁 ${node.display_name}</span>`);
     header.onclick = () => {
       if (collapsedCollections.has(node.file_path)) {
         collapsedCollections.delete(node.file_path);
@@ -1373,6 +1376,7 @@ function renderSidebarTree() {
       e.stopPropagation();
       const items: HTMLElement[] = [
         makeCtxBtn("run", "▶ Run Collection", () => runCollectionModal(node)),
+        makeCtxBtn("load-test", "Load Test", () => loadTestModal(node)),
         makeCtxBtn("new-request", "+ New Request", () => addRequestToCollection(node)),
         makeCtxBtn("auth", "🔑 Collection Auth", () => openCollectionAuthModal(node)),
         makeCtxBtn("raw", "View Raw .http", () => openRawModalForNode(node)),
@@ -1443,14 +1447,14 @@ function renderSidebarTree() {
         const vHeader = document.createElement("div");
         vHeader.className = "variant-header";
         vHeader.dataset.code = `tree.toggle:${vKey}`;
-        vHeader.innerHTML = `
+        setHtml(vHeader, html`
           <span class="req-item-left">
             <span class="col-caret">${vCollapsed ? "▸" : "▾"}</span>
             <span class="method-tag method-${groupReqs[0].method}">${groupReqs[0].method}</span>
             <span class="req-item-name">${baseName}</span>
           </span>
           <span class="variant-count-badge">${groupReqs.length}</span>
-        `;
+        `);
         vHeader.onclick = () => {
           if (collapsedVariants.has(vKey)) collapsedVariants.delete(vKey);
           else collapsedVariants.add(vKey);
@@ -1507,6 +1511,7 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
       makeCtxBtn("raw", "View Raw .http", () => openRawModalForNode(node)),
       makeCtxBtn("add-variant", "Add Variant", () => addVariantToRequest(node, req.index)),
       makeCtxBtn("duplicate", "Duplicate", () => duplicateRequestInNode(node, req.index)),
+      makeCtxBtn("load-test", "Load Test", () => loadTestModal(node, req)),
       makeCtxSep(),
       makeCtxBtn("delete-request", "Delete Request", () => deleteRequestFromNode(node, req.index), true),
     ];
@@ -1515,13 +1520,13 @@ function createRequestRow(node: CollectionNode, req: CollectionRequestItem): HTM
 
   const left = document.createElement("div");
   left.className = "req-item-left";
-  left.innerHTML = `<span class="method-tag method-${req.method}">${req.method}</span><span class="req-item-name">${req.name}</span>`;
+  setHtml(left, html`<span class="method-tag method-${req.method}">${req.method}</span><span class="req-item-name">${req.name}</span>`);
   row.appendChild(left);
 
   if (req.author && !node.is_draft) {
     const authWrap = document.createElement("span");
     authWrap.className = "req-author-wrap";
-    authWrap.innerHTML = `${avatarHtml(req.author, req.author_email)}<span class="req-author">${req.author}</span>`;
+    setHtml(authWrap, html`${avatarHtml(req.author, req.author_email)}<span class="req-author">${req.author}</span>`);
     row.appendChild(authWrap);
   }
 
@@ -1649,7 +1654,7 @@ async function selectRequest(node: CollectionNode, reqIndex: number) {
   const reqMeta = node.requests[reqIndex];
   if (reqMeta?.author && !node.is_draft) {
     const timePart = reqMeta.updated_at ? ` · ${reqMeta.updated_at}` : "";
-    reqAuthorBadge.innerHTML = `${avatarHtml(reqMeta.author, reqMeta.author_email)}<span>${reqMeta.author}${timePart}</span>`;
+    setHtml(reqAuthorBadge, html`${avatarHtml(reqMeta.author, reqMeta.author_email)}<span>${reqMeta.author}${timePart}</span>`);
     reqAuthorBadge.classList.remove("hidden");
   } else {
     reqAuthorBadge.classList.add("hidden");
@@ -1893,34 +1898,30 @@ function renderGitBadge() {
   }
 
   const branchSpan = currentGitInfo.branch
-    ? `<span class="git-trunc-fade">${currentGitInfo.branch}</span>`
-    : "";
+    ? html`<span class="git-trunc-fade">${currentGitInfo.branch}</span>`
+    : null;
   const userSpan = currentGitInfo.user_name
-    ? `<span class="git-author-part"><span style="opacity:0.55"> · </span><span class="git-trunc-fade">${currentGitInfo.user_name}</span></span>`
-    : "";
-  if (branchSpan && userSpan) {
-    textEl.innerHTML = `${branchSpan}${userSpan}`;
-  } else {
-    textEl.innerHTML = branchSpan || userSpan || "git";
-  }
+    ? html`<span class="git-author-part"><span style="opacity:0.55"> · </span><span class="git-trunc-fade">${currentGitInfo.user_name}</span></span>`
+    : null;
+  setHtml(textEl, html`${branchSpan}${userSpan}${branchSpan || userSpan ? null : "git"}`);
 
   const up = currentGitInfo.ahead ?? 0;
   const down = currentGitInfo.behind ?? 0;
   const chg = currentGitInfo.changed_count ?? 0;
 
-  const statHtml: string[] = [];
-  statHtml.push(`<span class="${up > 0 ? "git-stat-up" : "git-stat-clean"}" title="Commits to push">↑${up}</span>`);
-  statHtml.push(`<span class="${down > 0 ? "git-stat-down" : "git-stat-clean"}" title="Commits to pull">↓${down}</span>`);
+  const statHtml: SafeHtml[] = [];
+  statHtml.push(html`<span class="${up > 0 ? "git-stat-up" : "git-stat-clean"}" title="Commits to push">↑${up}</span>`);
+  statHtml.push(html`<span class="${down > 0 ? "git-stat-down" : "git-stat-clean"}" title="Commits to pull">↓${down}</span>`);
   if (chg > 0) {
-    statHtml.push(`<span class="git-stat-chg" title="Changed files">●${chg}</span>`);
+    statHtml.push(html`<span class="git-stat-chg" title="Changed files">●${chg}</span>`);
   }
-  statsEl.innerHTML = statHtml.join("");
+  setHtml(statsEl, html`${statHtml}`);
 
-  tipEl.innerHTML = `
+  setHtml(tipEl, html`
     <div class="git-tip-row"><span class="git-tip-k">Branch</span><span class="git-tip-v">${currentGitInfo.branch || "-"}</span></div>
-    <div class="git-tip-row"><span class="git-tip-k">Author</span><span class="git-tip-v">${currentGitInfo.user_name || "-"}${currentGitInfo.user_email ? ` &lt;${currentGitInfo.user_email}&gt;` : ""}</span></div>
+    <div class="git-tip-row"><span class="git-tip-k">Author</span><span class="git-tip-v">${currentGitInfo.user_name || "-"}${currentGitInfo.user_email ? ` <${currentGitInfo.user_email}>` : ""}</span></div>
     <div class="git-tip-row"><span class="git-tip-k">Status</span><span class="git-tip-v">↑${up} push · ↓${down} pull · ●${chg} changed</span></div>
-  `;
+  `);
 }
 
 $("gitBtn").addEventListener("mouseenter", () => {
@@ -2195,9 +2196,10 @@ async function sendActiveRequest() {
     respTime.textContent = `${res.elapsed_ms} ms`;
     respSize.textContent = `${res.size_bytes} B`;
     responseBody.textContent = res.body;
-    responseHeaders.innerHTML = res.headers
-      .map(([k, v]) => `<div class="header-row"><span class="header-key">${k}</span><span>${v}</span></div>`)
-      .join("");
+    setHtml(
+      responseHeaders,
+      html`${res.headers.map(([k, v]) => html`<div class="header-row"><span class="header-key">${k}</span><span>${v}</span></div>`)}`
+    );
 
     const assertions = res.assertions ?? [];
     const extracted = res.extracted_vars ?? {};
@@ -2207,26 +2209,22 @@ async function sendActiveRequest() {
       ? assertions
           .map(
             (a) =>
-              `<div class="assert-row"><span class="${a.passed ? "assert-pass" : "assert-fail"}">${a.passed ? "PASS" : "FAIL"} · ${escapeHtml(a.rule)}</span><span class="meta-text">${escapeHtml(a.detail)}</span></div>`
+              html`<div class="assert-row"><span class="${a.passed ? "assert-pass" : "assert-fail"}">${a.passed ? "PASS" : "FAIL"} · ${a.rule}</span><span class="meta-text">${a.detail}</span></div>`
           )
-          .join("")
-      : `<div class="empty-hint">No assertions configured for this request.</div>`;
+      : html`<div class="empty-hint">No assertions configured for this request.</div>`;
     const extEntries = Object.entries(extracted);
     const extHtml = extEntries.length
-      ? `<div class="kv-header" style="margin-top:10px"><span>Extracted Variables</span></div>` +
-        extEntries
+      ? html`<div class="kv-header" style="margin-top:10px"><span>Extracted Variables</span></div>${extEntries
           .map(
             ([k, v]) =>
-              `<div class="header-row"><span class="header-key">{{${escapeHtml(k)}}}</span><span>${escapeHtml(v)}</span></div>`
-          )
-          .join("")
-      : "";
+              html`<div class="header-row"><span class="header-key">{{${k}}}</span><span>${v}</span></div>`
+          )}`
+      : null;
     const logs = res.logs ?? [];
     const logHtml = logs.length
-      ? `<div class="kv-header" style="margin-top:10px"><span>Handler Log</span></div>` +
-        logs.map((l) => `<div class="header-row"><span>${escapeHtml(l)}</span></div>`).join("")
-      : "";
-    $("responseTests").innerHTML = assertHtml + extHtml + logHtml;
+      ? html`<div class="kv-header" style="margin-top:10px"><span>Handler Log</span></div>${logs.map((l) => html`<div class="header-row"><span>${l}</span></div>`)}`
+      : null;
+    setHtml($("responseTests"), html`${assertHtml}${extHtml}${logHtml}`);
   } catch (err) {
     respStatus.textContent = "Error";
     respStatus.classList.add("status-err");
@@ -2585,6 +2583,7 @@ $("copyRespBtn").onclick = async () => {
 
 function closeAllOverlays() {
   dismissDialog();
+  closeLoadTest();
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   methodMenu.classList.add("hidden");
   methodTrigger.setAttribute("aria-expanded", "false");
@@ -2941,14 +2940,14 @@ async function refreshGitStatus() {
   if (currentGitInfo.is_git_repo) {
     const userAvatar = currentGitInfo.user_name
       ? avatarHtml(currentGitInfo.user_name, currentGitInfo.user_email)
-      : "";
-    cfgBox.innerHTML = `
+      : null;
+    setHtml(cfgBox, html`
       <span class="git-cfg-key">Branch</span><span class="git-cfg-val">${currentGitInfo.branch || "-"}</span>
-      <span class="git-cfg-key">Author</span><span class="git-cfg-val" style="display:inline-flex;align-items:center;gap:6px">${userAvatar}<span>${currentGitInfo.user_name || "(not set)"} &lt;${currentGitInfo.user_email || "-"}&gt;</span></span>
+      <span class="git-cfg-key">Author</span><span class="git-cfg-val" style="display:inline-flex;align-items:center;gap:6px">${userAvatar}<span>${currentGitInfo.user_name || "(not set)"} ${`<${currentGitInfo.user_email || "-"}>`}</span></span>
       <span class="git-cfg-key">Remote</span><span class="git-cfg-val">${currentGitInfo.remote_url || "-"}</span>
-    `;
+    `);
   } else {
-    cfgBox.innerHTML = `<span class="git-cfg-key">Git</span><span class="git-cfg-val">Not a git repository</span>`;
+    setHtml(cfgBox, html`<span class="git-cfg-key">Git</span><span class="git-cfg-val">Not a git repository</span>`);
   }
 
   let changes: GitChangedFile[] = [];
@@ -2975,13 +2974,13 @@ async function refreshGitStatus() {
         repoPath: activeWorkspace,
       });
     } catch (e) {
-      changesList.innerHTML = `<div class="empty-hint">${String(e)}</div>`;
+      setHtml(changesList, html`<div class="empty-hint">${String(e)}</div>`);
       return;
     }
   }
 
   if (changes.length === 0) {
-    changesList.innerHTML = `<div class="empty-hint" style="padding:10px">Working tree clean (no pending changes)</div>`;
+    setHtml(changesList, html`<div class="empty-hint" style="padding:10px">Working tree clean (no pending changes)</div>`);
     return;
   }
 
@@ -2989,7 +2988,7 @@ async function refreshGitStatus() {
   const hasConflicts = changes.some((c) => CONFLICT_CODES.has(c.status));
   $("gitAbortBtn").classList.toggle("hidden", !hasConflicts);
 
-  changesList.innerHTML = changes
+  const rows = changes
     .map((c, idx) => {
       const author = c.last_author || "Unknown";
       const av = avatarHtml(author, c.last_author_email);
@@ -2998,14 +2997,14 @@ async function refreshGitStatus() {
       const badgeCls = isConflict ? "git-status-code git-status-conflict" : "git-status-code";
       const badgeText = isConflict ? `CONFLICT (${c.status})` : c.status || "M";
       const rightSide = isConflict
-        ? `<div class="git-conflict-actions">
+        ? html`<div class="git-conflict-actions">
             <button data-code="git.resolve:ours:${idx}" type="button" class="btn btn-ghost btn-xs" data-resolve="ours" data-idx="${idx}">Mine</button>
             <button data-code="git.resolve:theirs:${idx}" type="button" class="btn btn-ghost btn-xs" data-resolve="theirs" data-idx="${idx}">Theirs</button>
             <button data-code="git.resolve:both:${idx}" type="button" class="btn btn-primary btn-xs" data-resolve="both" data-idx="${idx}">Keep Both</button>
           </div>`
-        : `<div class="git-change-author">${av}<span>${author}${time}</span></div>`;
+        : html`<div class="git-change-author">${av}<span>${author}${time}</span></div>`;
 
-      return `
+      return html`
         <div class="git-change-row">
           <div class="git-change-left">
             <span class="${badgeCls}">${badgeText}</span>
@@ -3014,8 +3013,8 @@ async function refreshGitStatus() {
           ${rightSide}
         </div>
       `;
-    })
-    .join("");
+    });
+  setHtml(changesList, html`${rows}`);
 
   changesList.querySelectorAll<HTMLButtonElement>("[data-resolve]").forEach((btn) => {
     btn.onclick = async () => {
@@ -3145,19 +3144,27 @@ $("saveSettingsBtn").onclick = async () => {
   const rawDir = $<HTMLInputElement>("draftsDirInput").value.trim();
   const localOnly = $<HTMLInputElement>("localOnlyCheckbox").checked;
   const wsFormat = $<HTMLSelectElement>("workspaceFormatSelect").value as "http" | "bru" | "json" | "yaml" | "auto";
-  appSettings = {
+  const next: AppSettings = {
     theme,
     drafts_dir: rawDir || null,
     allow_recording: $<HTMLInputElement>("allowRecordingCheckbox").checked,
     allow_live_recording: $<HTMLInputElement>("allowLiveRecordingCheckbox").checked,
     allow_agent_control: $<HTMLInputElement>("allowAgentCheckbox").checked,
   };
+  if (isTauri()) {
+    try {
+      // Asks the user in a system dialog when this allows something new.
+      await invoke("save_settings", { settings: next });
+    } catch (err) {
+      return showToast(String(err));
+    }
+  }
+  appSettings = next;
   applyTheme(theme);
   if (rawDir) localStorage.setItem("bidhero_drafts_dir", rawDir);
   else localStorage.removeItem("bidhero_drafts_dir");
 
   if (isTauri()) {
-    await invoke("save_settings", { settings: appSettings });
     if (activeWorkspace && !isAnonymous()) {
       await invoke("set_workspace_local_only", { path: activeWorkspace, localOnly });
       const saved = await invoke<SavedWorkspace[]>("set_workspace_format", {
@@ -3187,18 +3194,19 @@ $("saveSettingsBtn").onclick = async () => {
 // Collection Runner Modal
 async function runCollectionModal(node: CollectionNode) {
   $("runnerTitle").textContent = `Collection Runner: ${node.display_name}`;
-  $("runnerSummary").innerHTML = `<span>Running ${node.requests.length} request(s)...</span>`;
+  setHtml($("runnerSummary"), html`<span>Running ${node.requests.length} request(s)...</span>`);
   $("runnerStepsList").innerHTML = "";
   $("runnerModal").classList.remove("hidden");
 
   if (!isTauri() || !activeWorkspace) {
-    $("runnerSummary").innerHTML = `
+    setHtml($("runnerSummary"), html`
       <span>Total: <b>${node.requests.length}</b></span>
       <span class="assert-pass">Passed: ${node.requests.length}</span>
-      <span class="meta-text">Preview mode</span>`;
-    $("runnerStepsList").innerHTML = node.requests
-      .map(
-        (r) => `
+      <span class="meta-text">Preview mode</span>`);
+    setHtml(
+      $("runnerStepsList"),
+      html`${node.requests.map(
+        (r) => html`
       <div class="git-change-row">
         <div class="git-change-left">
           <span class="method-tag method-${r.method}">${r.method}</span>
@@ -3206,8 +3214,8 @@ async function runCollectionModal(node: CollectionNode) {
         </div>
         <span class="assert-pass">200 Preview</span>
       </div>`
-      )
-      .join("");
+      )}`
+    );
     return;
   }
 
@@ -3217,17 +3225,16 @@ async function runCollectionModal(node: CollectionNode) {
       relFile: node.file_path,
       activeEnv: activeEnvName || null,
     });
-    $("runnerSummary").innerHTML = `
+    setHtml($("runnerSummary"), html`
       <span>Total: <b>${report.total}</b></span>
       <span class="assert-pass">Passed: ${report.passed}</span>
       <span class="${report.failed > 0 ? "assert-fail" : "meta-text"}">Failed: ${report.failed}</span>
-      <span class="meta-text">${report.total_elapsed_ms} ms</span>`;
-    $("runnerStepsList").innerHTML = report.steps
-      .map((s) => {
+      <span class="meta-text">${report.total_elapsed_ms} ms</span>`);
+    const steps = report.steps.map((s) => {
         const badge = s.passed
-          ? `<span class="assert-pass">${s.status ?? 200} · ${s.elapsed_ms}ms</span>`
-          : `<span class="assert-fail">${s.error || `Status ${s.status}`}</span>`;
-        return `
+          ? html`<span class="assert-pass">${s.status ?? 200} · ${s.elapsed_ms}ms</span>`
+          : html`<span class="assert-fail">${s.error || `Status ${s.status}`}</span>`;
+        return html`
           <div class="git-change-row">
             <div class="git-change-left">
               <span class="method-tag method-${s.method}">${s.method}</span>
@@ -3235,12 +3242,49 @@ async function runCollectionModal(node: CollectionNode) {
             </div>
             ${badge}
           </div>`;
-      })
-      .join("");
+      });
+    setHtml($("runnerStepsList"), html`${steps}`);
   } catch (e) {
-    $("runnerSummary").innerHTML = `<span class="assert-fail">${String(e)}</span>`;
+    setHtml($("runnerSummary"), html`<span class="assert-fail">${String(e)}</span>`);
   }
 }
+
+/** Load test a whole file, or one request of it. */
+async function loadTestModal(node: CollectionNode, req?: CollectionRequestItem) {
+  if (!isTauri() || !activeWorkspace) return showToast("Load tests run only in the desktop app");
+  if (activeNode?.file_path === node.file_path && hasUnsavedChanges()) {
+    const message = `A load test uses the saved file, and ${node.file_path} has changes that are not saved.`;
+    if (!(await askDialog("Save changes first?", message, [{ value: "save", label: "Save" }]))) return;
+    try {
+      await saveCurrentCollection();
+    } catch (err) {
+      return showToast(`Could not save: ${String(err)}`);
+    }
+  }
+  try {
+    const content = await invoke<string>("read_http_file", { path: resolveFilePath(node.file_path) });
+    const doc = await invoke<ParsedHttpFile>("parse_http_content", { content, filePath: node.file_path });
+    openLoadTest({
+      workspacePath: activeWorkspace,
+      relFile: node.file_path,
+      index: req?.index,
+      title: req?.name || node.file_path,
+      env: activeEnvName || null,
+      settings: doc.load ?? [],
+      onSaved: (settings) => {
+        if (activeNode?.file_path !== node.file_path) return;
+        // Otherwise the next save of the open request would bring the old settings back.
+        currentDoc.load = settings;
+        const saved = JSON.parse(savedDoc) as ParsedHttpFile;
+        saved.load = settings;
+        savedDoc = JSON.stringify(saved);
+      },
+    });
+  } catch (err) {
+    showToast(`Could not open the load test: ${String(err)}`);
+  }
+}
+if (isTauri()) setupLoadTest();
 
 // Local Mock Server Modal
 function renderMockStatus(dto: MockStatusDto) {
@@ -3256,11 +3300,12 @@ function renderMockStatus(dto: MockStatusDto) {
   }
 
   if (dto.routes.length === 0) {
-    $("mockRoutesList").innerHTML = `<div class="empty-hint" style="padding:10px">Start the mock server to expose your collection endpoints locally.</div>`;
+    setHtml($("mockRoutesList"), html`<div class="empty-hint" style="padding:10px">Start the mock server to expose your collection endpoints locally.</div>`);
   } else {
-    $("mockRoutesList").innerHTML = dto.routes
-      .map(
-        (r) => `
+    setHtml(
+      $("mockRoutesList"),
+      html`${dto.routes.map(
+        (r) => html`
       <div class="git-change-row">
         <div class="git-change-left">
           <span class="method-tag method-${r.method}">${r.method}</span>
@@ -3268,8 +3313,8 @@ function renderMockStatus(dto: MockStatusDto) {
         </div>
         <span class="meta-text">${r.collection} / ${r.name}</span>
       </div>`
-      )
-      .join("");
+      )}`
+    );
   }
 }
 
@@ -3452,7 +3497,7 @@ async function beginRecording(requested: string | null): Promise<{ workspace: st
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   const closed = editorClosed;
   const saved = savedDoc;
-  const badge = { html: reqAuthorBadge.innerHTML, cls: reqAuthorBadge.className };
+  const badge = { markup: raw(reqAuthorBadge.innerHTML), cls: reqAuthorBadge.className };
   const builderTab = document.querySelector<HTMLElement>(".btab.active");
   const rightTab = document.querySelector<HTMLElement>("#responsePane .active");
   const response = captureResponse();
@@ -3488,12 +3533,12 @@ async function beginRecording(requested: string | null): Promise<{ workspace: st
     renderSaveMenu();
     renderVisualBuilder();
     renderSidebarTree();
-    reqAuthorBadge.innerHTML = badge.html;
+    setHtml(reqAuthorBadge, badge.markup);
     reqAuthorBadge.className = badge.cls;
     builderTab?.click();
     rightTab?.click();
-    for (const { el, html, cls } of response) {
-      el.innerHTML = html;
+    for (const { el, markup, cls } of response) {
+      setHtml(el, markup);
       el.className = cls;
     }
   };

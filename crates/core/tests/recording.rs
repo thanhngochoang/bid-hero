@@ -10,7 +10,7 @@ use http_client_core::{
     http_file::parse_http_file,
     mock_server::start_mock_server,
     recording::{ensure_writable, resolve_output_path, resolve_workspace, RecordRequest},
-    runner::{execute_request_recorded, ExecutionResult, RecordingRoute, RequestContext},
+    runner::{execute_request_recorded, ExecutionResult, RecordingRoute, RequestContext, Uploads},
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -87,7 +87,7 @@ fn route(mock_origin: &str, live_hosts: &[&str]) -> RecordingRoute {
 async fn send(url: &str, route: &RecordingRoute) -> Result<ExecutionResult, String> {
     let parsed = parse_http_file(&format!("### T\nGET {url}\n"));
     let globals = HashMap::new();
-    let ctx = RequestContext { workspace_root: None, file_path: None, active_env: None, globals: &globals };
+    let ctx = RequestContext { workspace_root: None, file_path: None, active_env: None, globals: &globals, uploads: &Uploads::Anywhere };
     execute_request_recorded(&ctx, &parsed.file_vars, &[], &parsed.requests[0], route).await
 }
 
@@ -115,6 +115,7 @@ async fn mocked_request_never_reaches_the_real_server() {
         file_path: None,
         active_env: Some("dev"),
         globals: &globals,
+        uploads: &Uploads::Anywhere,
     };
 
     let res = execute_request_recorded(&ctx, &parsed.file_vars, &[], &parsed.requests[0], &route(&origin, &[]))
@@ -138,8 +139,10 @@ async fn mocked_run_blocks_what_the_mock_cannot_stand_in_for() {
         token_server.base_url()
     );
     let globals = HashMap::new();
-    let ctx = RequestContext { workspace_root: None, file_path: None, active_env: None, globals: &globals };
-    for text in ["### WS\nWEBSOCKET ws://127.0.0.1:9/feed\n", oauth.as_str()] {
+    let ctx = RequestContext { workspace_root: None, file_path: None, active_env: None, globals: &globals, uploads: &Uploads::Anywhere };
+    // Only the first of two settings counts when the request is sent.
+    let twice = format!("{}X-OAuth2-Access-Token:\nX-OAuth2-Access-Token: abc\n", oauth);
+    for text in ["### WS\nWEBSOCKET ws://127.0.0.1:9/feed\n", oauth.as_str(), twice.as_str()] {
         let parsed = parse_http_file(text);
         // Listing the hosts as live does not lift the block.
         for hosts in [&[][..], &["127.0.0.1", "api.example.com"][..]] {

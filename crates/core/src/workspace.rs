@@ -1,4 +1,5 @@
 use crate::{
+    access::inside,
     external_import::parse_collection_for_path,
     git::get_request_author_meta,
     http_file::{parse_http_file, serialize_http_file},
@@ -386,6 +387,8 @@ pub fn save_draft(
     } else {
         format!("{name}.http.tmp")
     };
+    // The name can come from an agent, so it must not lead out of the folder.
+    inside(base_dir, Path::new(&file_name)).map_err(io::Error::other)?;
     let target = base_dir.join(file_name);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;

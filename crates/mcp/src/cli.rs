@@ -1,5 +1,5 @@
 //! The MCP tools as shell commands, for use without an MCP client. Each command runs the same
-//! tool as the server does. `record`, `snapshot`, and `ui` have their own modules.
+//! tool as the server does. `load`, `record`, `snapshot`, and `ui` have their own modules.
 
 use crate::{dispatch_tool, drafts_dir, ServerConfig};
 use http_client_core::openapi;
@@ -16,6 +16,11 @@ pub const USAGE: &str = "Usage:
   bid-hero-mcp envs                                Environment names
   bid-hero-mcp run <file.http | -> [--index <n>] [--env <name>]
   bid-hero-mcp run <file.http> --all [--env <name>]
+  bid-hero-mcp load <file.http> [options]          Load test: many users at once
+      --users <n> --duration <60s> --ramp <10s> --timeout <30s> --index <n> --env <name>
+      --max-p95 <ms> --max-errors <percent>        Limits for a pass
+      --allow-host <host>                          Needed for hosts other than this computer
+      --json                                       Full result as JSON
   bid-hero-mcp draft <name> <file | ->             Save a new draft
   bid-hero-mcp import-curl <command | -> [--draft <name> | --to <file.http>]
   bid-hero-mcp import-openapi <spec-file | ->      Create collections from a spec
@@ -29,7 +34,7 @@ Options for all commands:
   --read-only            Refuse commands that change files or use the app
 
 '-' reads standard input. Collection files are relative to the workspace.
-`run` really sends the requests. Exit code: 0 done, 1 failed, 2 wrong usage.
+`run` and `load` really send the requests. Exit code: 0 done, 1 failed, 2 wrong usage.
 Without a command, it runs as an MCP server on standard input and output.";
 
 #[derive(Debug, Default)]
@@ -44,6 +49,7 @@ struct Options {
 
 /// Returns the process exit code: 0 done, 1 failed, 2 wrong usage.
 pub async fn run(args: &[String], mut cfg: ServerConfig) -> i32 {
+    cfg.in_shell = true;
     let call = match parse(args, &mut cfg) {
         Ok(call) => call,
         Err(e) => {

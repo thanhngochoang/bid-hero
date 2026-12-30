@@ -8,7 +8,7 @@ use http_client_core::{
     collection_runner::run_collection_file,
     env::load_environments_for_file,
     http_file::parse_http_file,
-    runner::{execute_request_in, RequestContext},
+    runner::{execute_request_in, RequestContext, Uploads},
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -160,6 +160,7 @@ async fn single_request_uses_globals_from_earlier_runs() {
         file_path: Some(&file),
         active_env: Some("local"),
         globals: &globals,
+        uploads: &Uploads::Anywhere,
     };
     let res = execute_request_in(
         &ctx,
@@ -191,6 +192,7 @@ async fn single_request_returns_globals_and_logs_from_its_handler() {
         file_path: Some(&file),
         active_env: Some("local"),
         globals: &globals,
+        uploads: &Uploads::Anywhere,
     };
     let res = execute_request_in(
         &ctx,

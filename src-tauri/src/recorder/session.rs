@@ -4,7 +4,11 @@ use super::{
     capture::{self, Size},
     clip::{ClipWriter, Frame},
 };
-use crate::recording_state::{Busy, RecordingState};
+use crate::{
+    access::Access,
+    load_test::LoadState,
+    recording_state::{Busy, RecordingState},
+};
 use http_client_core::{
     mock_server,
     recording::{
@@ -54,6 +58,9 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     let state = app.state::<RecordingState>();
     let _window = state.window.try_lock().map_err(|_| "BidHero is busy with another recording or agent action")?;
     let _busy: Busy = state.try_begin()?;
+    if app.state::<LoadState>().is_running() {
+        return Err("A load test is running in BidHero".into());
+    }
     let window = app
         .get_webview_window("main")
         .ok_or("The BidHero window is not open")?;
@@ -65,7 +72,13 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     let output = answered(ensure_writable(&output, |folder| choose_folder(&window, folder))).await??;
 
     let begin = json!({ "action": "begin", "workspace": workspace });
-    let begun = state.ask_ui(app, begin, STEP_TIMEOUT).await?;
+    let access = app.state::<Access>();
+    access.set_recording(workspace);
+    let begun = state.ask_ui(app, begin, STEP_TIMEOUT).await;
+    if begun.is_err() {
+        access.set_recording(None);
+    }
+    let begun = begun?;
     let title = window.title().unwrap_or_else(|_| "BidHero".into());
     let _ = window.set_title(&format!("{title} (Recording)"));
 
@@ -75,6 +88,7 @@ pub async fn record(app: &AppHandle, req: RecordRequest) -> Result<RecordReport,
     state.set_route(None);
     let _ = window.set_title(&title);
     let restored = state.ask_ui(app, json!({ "action": "end" }), UI_TIMEOUT).await;
+    access.set_recording(None);
     let report = result?;
     restored?;
     Ok(report)

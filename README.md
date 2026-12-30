@@ -64,6 +64,7 @@ BidHero supports migrating from (and reading directly in-place via Workspace For
 
 ### Runner, Mock Server & Environments
 - **Collection Runner**: Execute requests in a collection sequentially and inspect aggregated pass/fail results.
+- **Load Test**: Run a `.http` file with up to 500 virtual users from the app with live charts, or from the command line, with response times, error rate, and pass/fail limits for CI. See [docs/load-test.md](docs/load-test.md).
 - **Built-in Mock Server**: Spin up a local mock HTTP server directly from the app for offline API development and testing.
 - **Visual Environments**: Manage `Shared (Git)` (`http-client.env.json`) and `Private (Local only)` (`http-client.private.env.json`) variables in a key-value table.
 - **Themes**: Built-in **Dark**, **Midnight Blue**, and **Light** themes in **Settings**.
@@ -182,9 +183,11 @@ Add to your MCP client config (e.g. `mcp_config.json` / `.mcp.json`):
 }
 ```
 
-> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`), `record_app`, and `ui_action`.
+> Pass `--read-only` in `args` to disable mutating tools (`create_draft`, `import_curl` with save, `import_openapi`), `record_app`, `ui_action`, and `load_test`.
+>
+> With `--workspace`, the tools stay in that folder: another `workspace_path` is refused, and files are written only inside it. They read only `.http`, `.http.tmp`, and `.bru` files there or in the drafts folder, and requests upload only files from the workspace, never `http-client.private.env.json` or hidden files.
 
-**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `create_draft`, `import_curl`, `import_openapi`, `record_app`, `ui_snapshot`, `ui_action`.
+**Available Tools**: `list_workspaces`, `list_collections`, `read_collection`, `list_environments`, `run_request`, `run_collection`, `load_test`, `create_draft`, `import_curl`, `import_openapi`, `record_app`, `ui_snapshot`, `ui_action`.
 
 ### Command Line (Without MCP)
 
@@ -195,9 +198,10 @@ cargo install --path crates/mcp
 bid-hero-mcp list
 bid-hero-mcp run users.http --index 0 --env dev
 bid-hero-mcp run users.http --all --env dev
+bid-hero-mcp load users.http --users 50 --duration 60s
 ```
 
-`run` really sends the requests. See [docs/cli.md](docs/cli.md) for all commands and a snippet for your `CLAUDE.md`.
+`run` and `load` really send the requests. See [docs/cli.md](docs/cli.md) for all commands and a snippet for your `CLAUDE.md`.
 
 ### See and Use the App (macOS)
 
